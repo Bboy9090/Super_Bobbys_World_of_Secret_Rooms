@@ -1,0 +1,18 @@
+{
+  "ok": true,
+  "app": "Bobby's House of Hidden Doors",
+  "slug": "bobbys-house-of-hidden-doors",
+  "os": "windows",
+  "html_bytes": 2453,
+  "icon_bundled": true,
+  "splash_bundled": true,
+  "health": {
+    "app": "Bobby's House of Hidden Doors",
+    "game_dir": "C:\\Users\\hareb\\Desktop\\Bobbys-Apps\\Super_Bobbys_World_of_Secret_Rooms\\exports\\house-hidden-doors-bootstrap",
+    "mode": "game-only",
+    "ok": true,
+    "real_bundle": true,
+    "status": "online"
+  },
+  "verified_at": "2026-11-28T21:03:32.768858+00:00"
+}
