@@ -85,7 +85,7 @@ async fn main() {
         .init();
 
     // Load environment variables
-    dotenv::dotenv().ok();
+    dotenvy::dotenv().ok();
 
     info!("🌟 Super Bobby's World: Warp Zones Backend starting...");
 
