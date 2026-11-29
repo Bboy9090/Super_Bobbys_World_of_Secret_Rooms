@@ -1,20 +1,38 @@
 import { DOOR_STATES } from "./doorGraph.mjs";
+import {
+  DEFAULT_DIAL_SEQUENCE,
+  generateDialPermutation,
+  normalizeSeed,
+} from "./cluePermutation.mjs";
 
-export function createInitialState(graph) {
-  return {
+export function createInitialState(graph, options = {}) {
+  const newGamePlus = Boolean(options?.newGamePlus);
+  const seed = newGamePlus ? normalizeSeed(options?.seed ?? 1337) : undefined;
+  const targetSequence = newGamePlus
+    ? (Array.isArray(options?.dialSequence) && options.dialSequence.length === 3
+        ? [...options.dialSequence]
+        : generateDialPermutation(seed, true))
+    : undefined;
+
+  const base = {
     currentRoom: "foyer",
     inventory: [],
     discoveredSecrets: [],
     puzzles: {
-      workshopCoordinateDial: {
-        entered: [],
-        solved: false,
-      },
+      workshopCoordinateDial: targetSequence
+        ? { entered: [], solved: false, targetSequence }
+        : { entered: [], solved: false },
     },
     doorStates: Object.fromEntries(
       Object.values(graph.doors).map((door) => [door.id, door.initialState]),
     ),
   };
+
+  if (newGamePlus) {
+    base.newGamePlus = true;
+    base.seed = seed;
+  }
+  return base;
 }
 
 export function addItem(state, itemId) {
@@ -63,7 +81,7 @@ export function traverseDoor(state, graph, doorId) {
 }
 
 
-export const WORKSHOP_DIAL_SOLUTION = Object.freeze([3, 1, 4]);
+export const WORKSHOP_DIAL_SOLUTION = DEFAULT_DIAL_SEQUENCE;
 
 export function turnWorkshopDial(state, value) {
   if (!Number.isInteger(value) || value < 1 || value > 6) {
@@ -76,8 +94,16 @@ export function turnWorkshopDial(state, value) {
   };
   if (current.solved) return state;
 
+  const targetSequence =
+    Array.isArray(current.targetSequence) && current.targetSequence.length === 3
+      ? current.targetSequence
+      : WORKSHOP_DIAL_SOLUTION;
+  const preserveTarget = Array.isArray(current.targetSequence)
+    ? { targetSequence: [...current.targetSequence] }
+    : {};
+
   const expectedIndex = current.entered.length;
-  const expected = WORKSHOP_DIAL_SOLUTION[expectedIndex];
+  const expected = targetSequence[expectedIndex];
 
   if (value !== expected) {
     return {
@@ -87,13 +113,14 @@ export function turnWorkshopDial(state, value) {
         workshopCoordinateDial: {
           entered: [],
           solved: false,
+          ...preserveTarget,
         },
       },
     };
   }
 
   const entered = [...current.entered, value];
-  const solved = entered.length === WORKSHOP_DIAL_SOLUTION.length;
+  const solved = entered.length === targetSequence.length;
   return {
     ...state,
     puzzles: {
@@ -101,6 +128,7 @@ export function turnWorkshopDial(state, value) {
       workshopCoordinateDial: {
         entered,
         solved,
+        ...preserveTarget,
       },
     },
   };

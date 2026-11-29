@@ -53,6 +53,14 @@ export function parseSave(serialized, graph) {
 
   const savedDial = state.puzzles?.workshopCoordinateDial;
   if (savedDial !== undefined) {
+    const hasTarget = savedDial && savedDial.targetSequence !== undefined;
+    const validTarget =
+      !hasTarget ||
+      (Array.isArray(savedDial.targetSequence) &&
+        savedDial.targetSequence.length === 3 &&
+        savedDial.targetSequence.every(
+          (value) => Number.isInteger(value) && value >= 1 && value <= 6,
+        ));
     if (
       !savedDial ||
       !Array.isArray(savedDial.entered) ||
@@ -60,10 +68,21 @@ export function parseSave(serialized, graph) {
       savedDial.entered.some(
         (value) => !Number.isInteger(value) || value < 1 || value > 6,
       ) ||
-      savedDial.entered.length > 3
+      savedDial.entered.length > 3 ||
+      !validTarget
     ) {
       throw new Error("Save workshop dial state is invalid");
     }
+  }
+
+  if (state.newGamePlus !== undefined && typeof state.newGamePlus !== "boolean") {
+    throw new Error("Save New Game+ flag is invalid");
+  }
+  if (
+    state.seed !== undefined &&
+    (!Number.isInteger(state.seed) || state.seed < 1)
+  ) {
+    throw new Error("Save seed is invalid");
   }
 
   const puzzles = {

@@ -8,7 +8,7 @@ test("house graph is deterministic and internally valid", () => {
   assert.equal(validateHouseGraph(graph), true);
   assert.deepEqual(
     Object.keys(graph.rooms),
-    ["foyer", "library", "basement-landing", "workshop", "hidden-wing"],
+    ["foyer", "library", "basement-landing", "workshop", "hidden-wing", "attic"],
   );
 });
 

@@ -86,6 +86,6 @@ export function reduceGameAction(state, graph, action) {
   }
 }
 
-export function createNewGame(graph) {
-  return createInitialState(graph);
+export function createNewGame(graph, options) {
+  return createInitialState(graph, options);
 }

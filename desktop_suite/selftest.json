@@ -3,7 +3,7 @@
   "app": "Bobby's House of Hidden Doors",
   "slug": "bobbys-house-of-hidden-doors",
   "os": "windows",
-  "html_bytes": 2453,
+  "html_bytes": 3141,
   "icon_bundled": true,
   "splash_bundled": true,
   "health": {
@@ -13,6 +13,5 @@
     "ok": true,
     "real_bundle": true,
     "status": "online"
-  },
-  "verified_at": "2026-11-28T21:03:32.768858+00:00"
+  }
 }
