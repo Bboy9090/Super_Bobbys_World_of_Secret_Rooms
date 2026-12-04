@@ -16,7 +16,7 @@ jobs:
       - name: 🔧 Setup Node.js Power-Up
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: Bobbys-Workshop--3.0.0/package-lock.json
       
