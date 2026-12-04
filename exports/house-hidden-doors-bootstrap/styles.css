@@ -65,6 +65,7 @@ button {
 button:hover:not(:disabled) { border-color: var(--gold); transform: translateY(-1px); }
 button:disabled { opacity: 0.45; cursor: default; transform: none; }
 button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.hidden-obj:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
 
 .btn-booster {
   background: linear-gradient(135deg, rgba(245,184,65,0.22), rgba(251,146,60,0.12));
@@ -267,3 +268,14 @@ section.panel-box h3 { margin: 0 0 10px; font-size: 13px; text-transform: upperc
 .journal-list { margin: 0; padding-left: 18px; font-size: 13px; color: #CBD5E1; line-height: 1.6; text-transform: capitalize; }
 .inv-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .inv-tag { padding: 4px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35); }
+
+/* Respect the OS "reduce motion" preference: stop looping pulses, floating
+   score pops and slide/scale transitions. Game state and art are unchanged. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

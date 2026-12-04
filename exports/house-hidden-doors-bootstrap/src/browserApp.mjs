@@ -627,6 +627,15 @@ function renderSceneStage(room) {
       evt.stopPropagation();
       activateObject(obj, viewport, evt);
     });
+    // Keyboard parity: hotspots are focusable role="button" elements, so
+    // Enter/Space must activate them exactly like a pointer click.
+    g.addEventListener("keydown", (evt) => {
+      if (evt.key !== "Enter" && evt.key !== " " && evt.key !== "Spacebar") return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      const r = g.getBoundingClientRect();
+      activateObject(obj, viewport, { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+    });
     svg.append(g);
   }
 
