@@ -2,12 +2,14 @@
 set -euo pipefail
 
 # Cross-Platform Parity Builder for macOS (.app + .zip) and Linux (ELF binary + .tar.gz)
-# Reads extra_datas dynamically from desktop_suite/app_meta.json to guarantee 100% parity with build_windows_exe.py.
+# Reads extra_datas dynamically from desktop_suite/app_meta.json to guarantee parity with build_windows_exe.py.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 APP_NAME="$(python3 -c "import json; print(json.load(open('$SCRIPT_DIR/app_meta.json', encoding='utf-8'))['exe_name'])")"
 APP_SLUG="$(python3 -c "import json; print(json.load(open('$SCRIPT_DIR/app_meta.json', encoding='utf-8')).get('slug', 'bobbys-app'))")"
 OS_NAME="$(uname -s)"
+GAME_DIR="$REPO_DIR/exports/house-hidden-doors-bootstrap"
+[[ -s "$GAME_DIR/index.html" && -s "$GAME_DIR/search.html" ]] || { echo "Missing canonical game" >&2; exit 1; }
 
 # PEP 668 safe virtualenv on macOS/Linux if not already inside a venv
 if [[ -z "${VIRTUAL_ENV:-}" ]]; then
@@ -36,8 +38,9 @@ repo = pathlib.Path(sys.argv[2])
 for extra in meta.get("extra_datas", []):
     src = repo / extra["src"]
     dst = extra["dst"]
-    if src.exists():
-        print(f"{src}:{dst}")
+    if not src.is_dir():
+        raise FileNotFoundError(f"Missing required game bundle: {src}")
+    print(f"{src}:{dst}")
 PY
 )
 
@@ -78,7 +81,6 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
     --specpath "$SCRIPT_DIR/.spec_macos" \
     --paths "$SCRIPT_DIR" \
     --add-data "$SCRIPT_DIR/app_meta.json:." \
-    --add-data "$SCRIPT_DIR/ui:ui" \
     --add-data "$REPO_DIR/assets/windows:assets" \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
     "${HIDDEN_ARGS[@]}" \
@@ -101,7 +103,6 @@ else
     --specpath "$SCRIPT_DIR/.spec_linux" \
     --paths "$SCRIPT_DIR" \
     --add-data "$SCRIPT_DIR/app_meta.json:." \
-    --add-data "$SCRIPT_DIR/ui:ui" \
     --add-data "$REPO_DIR/assets/windows:assets" \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
     "${HIDDEN_ARGS[@]}" \
