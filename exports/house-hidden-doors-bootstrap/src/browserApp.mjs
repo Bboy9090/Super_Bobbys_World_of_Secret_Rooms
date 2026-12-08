@@ -8,6 +8,10 @@ import {
   normalizeSeed,
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
+import { createRoomDiorama3D } from "./roomDiorama3d.mjs";
+
+const diorama3d =
+  typeof document !== "undefined" ? createRoomDiorama3D(document.querySelector("#room-diorama-3d")) : null;
 
 const graph = createHouseGraph();
 let state = createNewGame(graph);
@@ -468,6 +472,16 @@ function updateHud() {
   }
   const chSel = document.querySelector("#challenge-select");
   if (chSel && chSel.value !== arcade.challengeId) chSel.value = arcade.challengeId;
+
+  const dioramaTitle = document.querySelector("#diorama-title");
+  if (dioramaTitle) {
+    dioramaTitle.textContent = `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
+  }
+  const dioramaSub = document.querySelector("#diorama-sub");
+  if (dioramaSub && !diorama3d) {
+    dioramaSub.textContent = "Sculpted GLB preview ready (WebGL unavailable in this context)";
+  }
+  diorama3d?.render(state.currentRoom, performance.now() * 0.001, arcade.lanternOn);
 }
 
 function awardFind(obj, viewport, evt) {
@@ -1012,3 +1026,11 @@ setInterval(() => {
 }, 1000);
 
 render();
+
+if (diorama3d && typeof requestAnimationFrame === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+  const tickDiorama = (ts) => {
+    diorama3d.render(state.currentRoom, ts * 0.001, arcade.lanternOn);
+    requestAnimationFrame(tickDiorama);
+  };
+  requestAnimationFrame(tickDiorama);
+}
