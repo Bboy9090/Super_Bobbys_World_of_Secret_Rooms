@@ -2,22 +2,14 @@
 
 > Read this file FIRST before creating a branch or editing code. See `AGENTS.md` for the 4-Rule Single-Lane Protocol.
 
-- **Blessed `main` SHA:** `2b989f26`
-- **Currently Open PRs (Resolve First Before New Work per Rule 1):**
-  - `#43` — `build(deps-dev): Bump concurrently from 9.2.5 to 10.1.0` (`dependabot/npm_and_yarn/concurrently-10.1.0`)
-- **Current Repo & Branch Topology (Important Context):**
-  - `main` currently carries the `Bobbys-Workshop--3.0.0` / Warp Zones base plus a `Super_Bobbys_World_of_Secret_Rooms` entry (see `BOBBYS_WORKSHOP_CURRENT_STATE.md` for legacy Workshop hardware state).
-  - Active hidden-object / secret-room branches exist on origin and have not yet been unified onto `main`, including:
-    - `feature/timed-hidden-object-library-20261127`
-    - `feature/hidden-doors-scene-puzzles`
-    - `feature/attic-threshold`
-    - `feature/workshop-combination-dial`
-    - `gameplay/basement-clue-key-gate`
-    - `gameplay/hidden-wing-save-compatible`
-    - `gameplay/workshop-coordinate-puzzle`
-    - `product/house-hidden-doors-split`
-    - `fix/hidden-doors-game-only-bundle-20261127`
-  - Native mobile shells also live in `nextwave-app-redesigns` (`Apps/SuperBobbysSecretRooms`).
+- **Blessed `main` SHA:** `7891fe46` (verified after merging `#43` and `#44`)
+- **Active Feature/Fix PR:** `feat/secret-rooms-3d-glb-diorama-and-branch-audit` (adds sculpted glTF 2.0 `.glb` room relic dioramas + `roomDiorama3d.mjs` offline WebGL renderer + records the historical branch audit)
+- **Historical Branch Audit Finding (2026-12-08):**
+  - Diffing `origin/main` (`7891fe46`) against all 7 historical feature/gameplay branches (`feature/timed-hidden-object-library-20261127`, `feature/hidden-doors-scene-puzzles`, `feature/attic-threshold`, `feature/workshop-combination-dial`, `gameplay/basement-clue-key-gate`, `gameplay/hidden-wing-save-compatible`, `gameplay/workshop-coordinate-puzzle`) and `fix/hidden-doors-game-only-bundle-20261127` confirmed **all 8 are older snapshots already superseded on `main`**.
+  - `origin/main` already contains the expanded `exports/house-hidden-doors-bootstrap/` implementation (1,014-line `src/browserApp.mjs`, `cluePermutation.mjs`, `timedSearch.mjs`, `searchApp.mjs`, `e2e/vertical-slice.e2e.cjs`) and passes `30/30` existing unit tests. **Never merge those older branches backwards onto `main`.**
+- **3D Relic Diorama Upgrade (`feat/secret-rooms-3d-glb-diorama-and-branch-audit`):**
+  - Added `exports/house-hidden-doors-bootstrap/scripts/build_secret_rooms_glb.py` generating 4 binary `.glb` props (`foyer_grandfather_clock.glb`, `library_secret_bookshelf_latch.glb`, `workshop_brass_combination_dial.glb`, `attic_heirloom_lantern_chest.glb`).
+  - Added offline WebGL diorama viewer `exports/house-hidden-doors-bootstrap/src/roomDiorama3d.mjs` (`parseGlbMesh` + `createRoomDiorama3D` with safe headless fallback) wired into `index.html` and `src/browserApp.mjs`, verified by `tests/roomDiorama3d.test.mjs`.
 
 ## Visual Target Lock (Do Not Regress)
 
@@ -25,5 +17,4 @@
 
 ## Next Single Priority Task
 
-1. Resolve open PR `#43` (`concurrently` bump).
-2. Audit `feature/timed-hidden-object-library-20261127`, `feature/hidden-doors-scene-puzzles`, and `product/house-hidden-doors-split` (plus any local Windows `.glb` assets) so **one** unified PR off `origin/main` brings the best 3D hidden-object rooms cleanly onto `main`.
+1. Expand 3D WebGL scene coverage across the room viewports (combining interactive SVG/DOM clue hitboxes or full 3D room picking) and capture Chromium E2E screenshots (`e2e/vertical-slice.e2e.cjs`) in **one** PR off fresh `origin/main`.

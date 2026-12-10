@@ -8,6 +8,18 @@ import {
   normalizeSeed,
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
+import { createRoomDiorama3D } from "./roomDiorama3d.mjs";
+
+const diorama3d =
+  typeof document !== "undefined" ? createRoomDiorama3D(document.querySelector("#room-diorama-3d")) : null;
+
+const dioramaMotionPreference = typeof window !== "undefined"
+  ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+let dioramaFrame = null;
+
+function renderDiorama(timeSec = performance.now() * 0.001) {
+  diorama3d?.render(state.currentRoom, dioramaMotionPreference?.matches ? 0 : timeSec, arcade.lanternOn);
+}
 
 const graph = createHouseGraph();
 let state = createNewGame(graph);
@@ -468,6 +480,16 @@ function updateHud() {
   }
   const chSel = document.querySelector("#challenge-select");
   if (chSel && chSel.value !== arcade.challengeId) chSel.value = arcade.challengeId;
+
+  const dioramaTitle = document.querySelector("#diorama-title");
+  if (dioramaTitle) {
+    dioramaTitle.textContent = `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
+  }
+  const dioramaSub = document.querySelector("#diorama-sub");
+  if (dioramaSub && !diorama3d) {
+    dioramaSub.textContent = "Sculpted GLB preview ready (WebGL unavailable in this context)";
+  }
+  renderDiorama();
 }
 
 function awardFind(obj, viewport, evt) {
@@ -1012,3 +1034,29 @@ setInterval(() => {
 }, 1000);
 
 render();
+
+function tickDiorama(ts) {
+  dioramaFrame = null;
+  renderDiorama(ts * 0.001);
+  if (!dioramaMotionPreference?.matches) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
+}
+
+function syncDioramaMotion() {
+  if (!diorama3d || typeof requestAnimationFrame !== "function") return;
+  if (dioramaMotionPreference?.matches) {
+    if (dioramaFrame !== null) cancelAnimationFrame(dioramaFrame);
+    dioramaFrame = null;
+    renderDiorama(0);
+  } else if (dioramaFrame === null) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
+}
+
+if (dioramaMotionPreference?.addEventListener) {
+  dioramaMotionPreference.addEventListener("change", syncDioramaMotion);
+} else {
+  dioramaMotionPreference?.addListener?.(syncDioramaMotion);
+}
+syncDioramaMotion();

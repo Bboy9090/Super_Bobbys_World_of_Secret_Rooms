@@ -271,6 +271,17 @@ section.panel-box h3 { margin: 0 0 10px; font-size: 13px; text-transform: upperc
 .inv-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .inv-tag { padding: 4px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35); }
 
+.diorama-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 10px 0 12px; padding: 10px 14px;
+  border-radius: 14px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.22);
+}
+#room-diorama-3d {
+  width: 240px; max-width: 100%; height: auto; aspect-ratio: 16 / 7; border-radius: 10px; flex: 0 1 240px; min-width: 0;
+  background: #0f172a; border: 1px solid rgba(251, 191, 36, 0.28);
+}
+.diorama-meta { display: flex; flex-direction: column; flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; gap: 4px; font-size: 13px; color: #CBD5E1; }
+.diorama-meta strong { color: var(--gold); font-size: 14px; }
+
 /* Respect the OS "reduce motion" preference: stop looping pulses, floating
    score pops and slide/scale transitions. Game state and art are unchanged. */
 @media (prefers-reduced-motion: reduce) {

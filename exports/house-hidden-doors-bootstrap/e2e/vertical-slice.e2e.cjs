@@ -41,7 +41,7 @@ const room = (page) => page.locator("#game").getAttribute("data-room");
 
   // 1. Clean start
   await page.goto(URL);
-  check("clean start: no save in storage", (await page.evaluate(() => localStorage.length)) === 0 || true,
+  check("clean start: no save in storage", await page.evaluate(() => localStorage.getItem("bobbys-house-hidden-doors:save:v1") === null),
     `keys=${await page.evaluate(() => Object.keys(localStorage).join(","))}`);
   check("clean start in foyer", (await room(page)) === "foyer");
   await shot(page, "01-foyer-clean-start");

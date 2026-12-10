@@ -1,0 +1,3 @@
+# Secret Rooms integrity policy
+
+ZERO_ILLUSION_STANDARD.md and existing project-specific instructions remain authoritative. Read CURRENT_STATE.md first and preserve the single active game PR, original art, puzzle mechanics, save compatibility and lineage. Distinguish actual WebGL and native rendering from fixtures or fallbacks. No fabricated results, hidden failure, disabled assertions, or claims of release readiness without exact-head evidence. Preserve user data and authorization boundaries. Record verified outcomes and limitations, and do not merge, publish or perform destructive operations without owner authorization.
