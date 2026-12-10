@@ -17,3 +17,7 @@ To prevent duplicate rewrites and drifting parallel branches, **every agent work
    - Always read `CURRENT_STATE.md` first before changing any code.
 4. **One Local Checkout Per Game:**
    - Keep a single local working folder synced to `origin/main` after each merge. Delete temporary/duplicate working copies once verified merged.
+
+## SERAPH-ZERO preflight
+
+Read INTEGRITY_POLICY.md and ZERO_ILLUSION_STANDARD.md before any edit. Reconcile the active PR, exact head, clean/dirty checkout, other agents, approved artwork and state before modifying. Preserve the single-lane protocol; no unauthorized merge, cleanup or publication. Establish a baseline, record scoped acceptance and rollback, execute real tests and retain negative evidence. Advance another authorized lane if blocked. Never confuse effort with accomplishment, and never confuse accomplishment with verified completion.

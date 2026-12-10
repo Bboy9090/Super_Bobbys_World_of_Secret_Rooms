@@ -13,6 +13,14 @@ import { createRoomDiorama3D } from "./roomDiorama3d.mjs";
 const diorama3d =
   typeof document !== "undefined" ? createRoomDiorama3D(document.querySelector("#room-diorama-3d")) : null;
 
+const dioramaMotionPreference = typeof window !== "undefined"
+  ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+let dioramaFrame = null;
+
+function renderDiorama(timeSec = performance.now() * 0.001) {
+  diorama3d?.render(state.currentRoom, dioramaMotionPreference?.matches ? 0 : timeSec, arcade.lanternOn);
+}
+
 const graph = createHouseGraph();
 let state = createNewGame(graph);
 const saveKey = "bobbys-house-hidden-doors:save:v1";
@@ -481,7 +489,7 @@ function updateHud() {
   if (dioramaSub && !diorama3d) {
     dioramaSub.textContent = "Sculpted GLB preview ready (WebGL unavailable in this context)";
   }
-  diorama3d?.render(state.currentRoom, performance.now() * 0.001, arcade.lanternOn);
+  renderDiorama();
 }
 
 function awardFind(obj, viewport, evt) {
@@ -1027,10 +1035,28 @@ setInterval(() => {
 
 render();
 
-if (diorama3d && typeof requestAnimationFrame === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
-  const tickDiorama = (ts) => {
-    diorama3d.render(state.currentRoom, ts * 0.001, arcade.lanternOn);
-    requestAnimationFrame(tickDiorama);
-  };
-  requestAnimationFrame(tickDiorama);
+function tickDiorama(ts) {
+  dioramaFrame = null;
+  renderDiorama(ts * 0.001);
+  if (!dioramaMotionPreference?.matches) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
 }
+
+function syncDioramaMotion() {
+  if (!diorama3d || typeof requestAnimationFrame !== "function") return;
+  if (dioramaMotionPreference?.matches) {
+    if (dioramaFrame !== null) cancelAnimationFrame(dioramaFrame);
+    dioramaFrame = null;
+    renderDiorama(0);
+  } else if (dioramaFrame === null) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
+}
+
+if (dioramaMotionPreference?.addEventListener) {
+  dioramaMotionPreference.addEventListener("change", syncDioramaMotion);
+} else {
+  dioramaMotionPreference?.addListener?.(syncDioramaMotion);
+}
+syncDioramaMotion();
