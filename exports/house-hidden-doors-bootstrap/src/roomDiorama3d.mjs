@@ -9,6 +9,11 @@ export const ROOM_GLB_ASSETS = Object.freeze({
   attic: './assets/models/attic_heirloom_lantern_chest.glb',
 });
 
+export const RELIC_GLB_ASSETS = Object.freeze(Object.fromEntries([
+  'foyer-pocket-watch','foyer-wax-seal','foyer-silver-compass','foyer-velvet-glove','foyer-oil-lantern'
+].map(id=>[id,'./assets/models/relics/'+id+'.glb'])));
+const ALL_ASSETS = Object.freeze({...ROOM_GLB_ASSETS,...RELIC_GLB_ASSETS});
+
 export function parseGlbMesh(arrayBuffer) {
   const bytes =
     arrayBuffer instanceof ArrayBuffer
@@ -96,6 +101,7 @@ export function parseGlbMesh(arrayBuffer) {
   const posParts = [];
   const normParts = [];
   const idxParts = [];
+  const groups = [];
   let vertBase = 0;
   let baseColorFactor = [1, 1, 1, 1];
 
@@ -110,6 +116,10 @@ export function parseGlbMesh(arrayBuffer) {
     if (prim.material !== undefined && gltf.materials?.[prim.material]?.pbrMetallicRoughness?.baseColorFactor) {
       baseColorFactor = [...gltf.materials[prim.material].pbrMetallicRoughness.baseColorFactor];
     }
+    if (prim.mode !== undefined && prim.mode !== 4) throw new Error('Unsupported GLB primitive mode');
+    if (!Number.isInteger(vertCount) || !vertCount || norm.length !== pos.length || idx.length%3 || !idx.length) throw new Error('Invalid GLB primitive geometry');
+    if (idx.some(i=>i>=vertCount) || vertBase+vertCount>65536) throw new Error('GLB index out of vertex bounds');
+    groups.push({start:idxParts.length,count:idx.length,color:baseColorFactor.slice(0,3)});
     posParts.push(pos);
     normParts.push(norm);
     for (let i = 0; i < idx.length; i += 1) {
@@ -140,6 +150,7 @@ export function parseGlbMesh(arrayBuffer) {
     normals,
     indices: new Uint16Array(idxParts),
     baseColorFactor,
+    groups,
     bounds: { min, max },
   };
 }
@@ -301,6 +312,7 @@ export function createRoomDiorama3D(canvas, options = {}) {
       vboNorm,
       ibo,
       count: mesh.indices.length,
+      groups: mesh.groups,
       color: mesh.baseColorFactor ? mesh.baseColorFactor.slice(0, 3) : [0.85, 0.65, 0.35],
     };
   };
@@ -324,7 +336,7 @@ export function createRoomDiorama3D(canvas, options = {}) {
   }
 
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    const uniqueUrls = [...new Set(Object.values(ROOM_GLB_ASSETS))];
+    const uniqueUrls = [...new Set(Object.values(ALL_ASSETS))];
     for (const url of uniqueUrls) {
       assetStates[url] = { status: 'loading' };
       const fail = (reason) => { assetStates[url] = { status: 'failed', reason }; notify(); };
@@ -349,11 +361,11 @@ export function createRoomDiorama3D(canvas, options = {}) {
 
   const getAssetState = (roomId) => {
     if (rendererLost) return { status: 'context-lost' };
-    const url = ROOM_GLB_ASSETS[roomId] || ROOM_GLB_ASSETS.foyer;
+    const url = ALL_ASSETS[roomId] || ROOM_GLB_ASSETS.foyer;
     return assetStates[url] || { status: 'loading' };
   };
 
-  function render(roomId = 'foyer', timeSec = 0, lanternOn = false) {
+  function render(roomId = 'foyer', timeSec = 0, lanternOn = false, inspect = null) {
     if (disposed || gl.isContextLost()) return false;
     const w = Math.max(160, canvas.width || 320);
     const h = Math.max(90, canvas.height || 140);
@@ -364,7 +376,7 @@ export function createRoomDiorama3D(canvas, options = {}) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     gl.useProgram(program);
-    const assetUrl = ROOM_GLB_ASSETS[roomId] || ROOM_GLB_ASSETS.foyer;
+    const assetUrl = ALL_ASSETS[roomId] || ROOM_GLB_ASSETS.foyer;
     const mesh = gpuMeshes[assetUrl] || gpuMeshes.fallback;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vboPos);
@@ -377,10 +389,15 @@ export function createRoomDiorama3D(canvas, options = {}) {
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
     gl.uniformMatrix4fv(loc.uProj, false, perspectiveMat4(0.72, w / h, 0.2, 25));
-    gl.uniformMatrix4fv(loc.uModel, false, modelTurnMat4(timeSec * 0.75));
+    gl.uniformMatrix4fv(loc.uModel, false, inspect ? modelTurnMat4(inspect.yaw, -2.4 / inspect.zoom, 0) : modelTurnMat4(timeSec * 0.75));
     gl.uniform3fv(loc.uBaseColor, mesh.color);
     gl.uniform1f(loc.uLanternBoost, lanternOn ? 1.0 : 0.0);
-    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+    if (mesh.groups?.length) {
+      for (const group of mesh.groups) {
+        gl.uniform3fv(loc.uBaseColor, group.color);
+        gl.drawElements(gl.TRIANGLES, group.count, gl.UNSIGNED_SHORT, group.start*2);
+      }
+    } else gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     return true;
   }
 

@@ -8,7 +8,7 @@ import {
   normalizeSeed,
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
-import { createRoomDiorama3D, describeGlbAssetState } from "./roomDiorama3d.mjs";
+import { createRoomDiorama3D, describeGlbAssetState, RELIC_GLB_ASSETS } from "./roomDiorama3d.mjs";
 import { createFoyerEnvironment, foyerViewBoxAnchors, foyerDiscoveryVariant } from "./foyerEnvironment3d.mjs";
 import { viewGeometry, zoomAt, panBy, MAX_ZOOM } from "./investigationView.mjs";
 
@@ -104,25 +104,62 @@ function installInvestigation(stage,viewport,plane,svg,env) {
   requestAnimationFrame(()=>{if(viewport.isConnected)apply();});
 }
 
+let selectedRelic = null;
+let relicView = {yaw:0,zoom:1};
+let relicRosterSignature = "";
 const diorama3d =
   typeof document !== "undefined"
-    ? createRoomDiorama3D(document.querySelector("#room-diorama-3d"), { onAssetState: () => updateDioramaCaption() })
+    ? createRoomDiorama3D(document.querySelector("#room-diorama-3d"), { onAssetState: () => {updateDioramaCaption();updateRelicCabinet();renderDiorama();} })
     : null;
 
 function updateDioramaCaption() {
   const dioramaSub = typeof document !== "undefined" ? document.querySelector("#diorama-sub") : null;
   if (!dioramaSub) return;
-  dioramaSub.textContent = diorama3d
-    ? describeGlbAssetState(diorama3d.getAssetState(state.currentRoom))
+  const message = diorama3d
+    ? describeGlbAssetState(diorama3d.getAssetState(selectedRelic || state.currentRoom))
     : "Sculpted GLB preview unavailable (WebGL not available in this context)";
+  dioramaSub.textContent=selectedRelic?message.replace("Sculpted GLB","Individual game-mesh GLB"):message;
 }
 
 const dioramaMotionPreference = typeof window !== "undefined"
   ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
 let dioramaFrame = null;
 
+function updateRelicCabinet() {
+  const list=document.querySelector("#relic-list");
+  const count=document.querySelector("#relic-count");
+  if(!list||!count)return;
+  const roster=ROOM_SCENES[state.currentRoom]?.bonusItems||[];
+  const found=new Set(arcade.foundBonus[state.currentRoom]||[]);
+  const total=Object.entries(ROOM_SCENES).reduce((n,[,r])=>n+r.bonusItems.length,0);
+  const collected=Object.entries(ROOM_SCENES).reduce((n,[id,r])=>n+r.bonusItems.filter(b=>(arcade.foundBonus[id]||[]).includes(b.id)).length,0);
+  if(!roster.some(b=>b.id===selectedRelic&&found.has(b.id))){selectedRelic=null;relicView={yaw:0,zoom:1};}
+  count.textContent=`${roster.filter(b=>found.has(b.id)).length}/${roster.length} room relics · ${collected}/${total} house relics`;
+  const sig=JSON.stringify([state.currentRoom,[...found].sort(),selectedRelic]);
+  if(sig!==relicRosterSignature){
+    const focused=document.activeElement?.dataset?.relic;
+    relicRosterSignature=sig;list.replaceChildren();
+    for(const b of roster){
+      const collected=found.has(b.id);
+      const supported=Object.hasOwn(RELIC_GLB_ASSETS,b.id);
+      const el=document.createElement("button");el.type="button";el.dataset.relic=b.id;
+      el.disabled=!collected||!supported;el.setAttribute("aria-pressed",String(selectedRelic===b.id));
+      el.textContent=b.label+" · "+(!collected?"Not found":supported?"Collected — inspect":"Collected — no individual model");
+      el.addEventListener("click",()=>{if(!found.has(b.id)||!supported)return;selectedRelic=b.id;relicView={yaw:0,zoom:1};updateHud();});
+      list.append(el);
+      if(focused===b.id&&!el.disabled)el.focus();
+    }
+  }
+  const controls=document.querySelector("#relic-inspection-controls");controls.hidden=!selectedRelic;
+  const canvas=document.querySelector("#room-diorama-3d");
+  canvas.classList.toggle("relic-inspection",Boolean(selectedRelic));
+  const w=selectedRelic?480:320,h=selectedRelic?320:140;
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+
+  for(const id of ["relic-turn-left","relic-turn-right","relic-zoom-out","relic-zoom-in","relic-reset"])document.querySelector("#"+id).disabled=!diorama3d||diorama3d.getAssetState(selectedRelic).status!=="loaded";
+}
 function renderDiorama(timeSec = performance.now() * 0.001) {
-  diorama3d?.render(state.currentRoom, dioramaMotionPreference?.matches ? 0 : timeSec, arcade.lanternOn);
+  diorama3d?.render(selectedRelic || state.currentRoom, dioramaMotionPreference?.matches ? 0 : timeSec, arcade.lanternOn, selectedRelic ? relicView : null);
 }
 
 const graph = createHouseGraph();
@@ -682,9 +719,11 @@ function updateHud() {
   const chSel = document.querySelector("#challenge-select");
   if (chSel && chSel.value !== arcade.challengeId) chSel.value = arcade.challengeId;
 
+  updateRelicCabinet();
   const dioramaTitle = document.querySelector("#diorama-title");
   if (dioramaTitle) {
-    dioramaTitle.textContent = `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
+    const relic=ROOM_SCENES[state.currentRoom]?.bonusItems.find(b=>b.id===selectedRelic);
+    dioramaTitle.textContent = relic ? `Relic inspection — ${relic.label}` : `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
   }
   updateDioramaCaption();
   renderDiorama();
@@ -1202,6 +1241,16 @@ function startFreshRun(statusMessage) {
   setStatus(statusMessage);
 }
 
+for(const [id,fn] of [
+  ["relic-turn-left",()=>{relicView.yaw-=Math.PI/6;}],
+  ["relic-turn-right",()=>{relicView.yaw+=Math.PI/6;}],
+  ["relic-zoom-out",()=>{relicView.zoom=Math.max(.75,relicView.zoom-.15);}],
+  ["relic-zoom-in",()=>{relicView.zoom=Math.min(1.45,relicView.zoom+.15);}],
+  ["relic-reset",()=>{relicView={yaw:0,zoom:1};}],
+  ["relic-room-preview",()=>{selectedRelic=null;relicView={yaw:0,zoom:1};}]
+]){
+  document.querySelector("#"+id).addEventListener("click",()=>{if(!selectedRelic)return;fn();updateHud();});
+}
 document.querySelector("#btn-freeze").addEventListener("click", () => {
   if (arcade.freezes <= 0 || !arcade.timedMode || arcade.timeExpired) return;
   arcade.freezes -= 1;

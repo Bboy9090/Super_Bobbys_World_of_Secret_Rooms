@@ -397,3 +397,16 @@ section.panel-box h3 { font-family: Georgia, 'Times New Roman', serif; font-size
 .scene-viewport.investigation-expanded { touch-action:none; }
 /* overflow:clip avoids browser focus auto-scroll changing the camera offset. */
 .scene-viewport { overflow:clip; }
+
+/* Relics use the same offline GLB renderer; unsupported items are explicitly text-only. */
+#relic-cabinet { border-top:1px solid var(--border); margin-top:8px; padding-top:8px; min-width:0; }
+#relic-cabinet h3 { font:500 1.15rem Georgia,serif; color:var(--gold); margin:0 0 4px; }
+#relic-count { margin:4px 0; color:var(--text); font-weight:700; }
+.relic-note { font-size:11px; color:var(--muted); margin:3px 0 7px; }
+#relic-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:5px; }
+#relic-list button { min-width:0; min-height:44px; text-align:left; white-space:normal; font-size:12px; }
+#relic-list button[aria-pressed="true"] { border-color:var(--gold); background:#51452e; }
+#relic-list button:disabled { opacity:.65; cursor:default; }
+#relic-inspection-controls:not([hidden]) { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
+#relic-inspection-controls button { min-height:44px; }
+#room-diorama-3d.relic-inspection { width:360px; flex:0 1 360px; aspect-ratio:3 / 2; }
