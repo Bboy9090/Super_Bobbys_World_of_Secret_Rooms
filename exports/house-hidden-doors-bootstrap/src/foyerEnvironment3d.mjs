@@ -46,7 +46,7 @@ export const MATERIALS = Object.freeze({
 // Anchor pool in world space (points on visible surfaces).
 export const FOYER_ANCHOR_POOL = Object.freeze({
   'wall-seam-west': [-3.99, 1.25, -3.7],
-  'console-top': [-3.35, 0.92, -4.45],
+  'console-top': [-3.05, 0.974, -4.27],
   'rug-center': [0.5, 0.05, 0.4],
   'baluster-stair': [2.36, 1.2, -0.42],
   'portrait-canvas': [-3.93, 2.0, -2.6],
@@ -400,7 +400,85 @@ export function buildFoyerMesh() {
   box(-2.65,-2.25,.962,.985,-4.64,-4.34,MATERIALS.walnut);
   box(-2.59,-2.31,.985,1.045,-4.59,-4.39,MATERIALS.iron);
 
+  // Canonical standard-layout discovery models. Keep separate index ranges so
+  // seeded layouts can honestly retain their illustrated interaction layer.
+  const environmentIndexCount = idx.length;
+  const discoveryRanges = {};
+  const silver = { c:[.66,.70,.73],e:0,s:.85,sh:56 };
+  const ivory = { c:[.88,.79,.59],e:0,s:.15,sh:12 };
+  const dark = { c:[.075,.064,.055],e:0,s:.1,sh:8 };
+  const crimson = { c:[.63,.055,.075],e:0,s:.25,sh:24 };
+  const lens = { c:[.25,.39,.43],e:.05,s:.95,sh:70 };
+  const model = (id,fn) => { const start=idx.length; fn(); discoveryRanges[id]={start,count:idx.length-start}; };
+  // Disk/ring in a vertical XY plane, with actual thickness and side faces.
+  const round = (x,y,z,outer,inner,depth,m,axis='z') => {
+    const point=(r,a,d)=>axis==='x'?[z+d,y+r*Math.sin(a),x+r*Math.cos(a)]:[x+r*Math.cos(a),y+r*Math.sin(a),z+d];
+    const front=axis==='x'?[1,0,0]:[0,0,1];
+    for(let i=0;i<32;i++){
+      const a=2*Math.PI*i/32,b=2*Math.PI*(i+1)/32, mid=(a+b)/2;
+      const n=axis==='x'?[0,Math.sin(mid),Math.cos(mid)]:[Math.cos(mid),Math.sin(mid),0];
+      quad(point(inner,a,depth),point(outer,a,depth),point(outer,b,depth),point(inner,b,depth),front,m);
+      quad(point(outer,a,0),point(outer,b,0),point(outer,b,depth),point(outer,a,depth),n,m);
+      if(inner>0)quad(point(inner,b,0),point(inner,a,0),point(inner,a,depth),point(inner,b,depth),n.map(v=>-v),m);
+    }
+  };
+  model('foyer-wall-seam',()=>{
+    // A real discontinuity in the west wall finish, not a floating clue plaque.
+    const x=-3.975,z=-3.7;
+    const pts=[[1.10,z-.009],[1.17,z+.006],[1.24,z-.004],[1.31,z+.01],[1.42,z-.003]];
+    for(let i=1;i<pts.length;i++){const [a,b]=pts[i-1],[c,d]=pts[i];quad([x,a,b-.021],[x,a,b+.021],[x,c,d+.021],[x,c,d-.021],[1,0,0],dark);}
+  });
+  model('foyer-pocket-watch',()=>{
+    const x=-3.05,y=.974,z=-4.32;
+    round(x,y,z,.112,0,.042,silver);
+    round(x,y,z+.043,.086,0,.003,ivory);
+    round(x,y,z+.046,.106,.089,.006,MATERIALS.brass);
+    for(let i=0;i<12;i++){const a=i*Math.PI/6,xx=x+.07*Math.cos(a),yy=y+.07*Math.sin(a);box(xx-.004,xx+.004,yy-.006,yy+.006,z+.05,z+.054,dark);}
+    box(x-.004,x+.004,y,y+.057,z+.055,z+.062,dark);
+    box(x-.042,x,y-.004,y+.004,z+.055,z+.062,dark);
+    box(x-.026,x+.026,y+.105,y+.141,z+.006,z+.039,MATERIALS.brass);
+    // Support reaches the existing console top.
+    box(x-.085,x+.085,.86,.88,z-.014,z+.047,dark);
+  });
+  model('foyer-wax-seal',()=>{
+    const x=.5,z=.4;
+    cylinder(x,z,.11,.035,.067,24,crimson);
+    cylinder(x,z,.072,.067,.079,24,MATERIALS.fabricGold);
+    cylinder(x,z,.058,.079,.084,24,crimson);
+    // Impressed emblem on the seal.
+    box(x-.009,x+.009,.084,.088,z-.04,z+.04,MATERIALS.fabricGold);
+    box(x-.035,x+.035,.084,.088,z-.008,z+.008,MATERIALS.fabricGold);
+  });
+  model('foyer-silver-compass',()=>{
+    const x=2.27,y=1.2,z=-.32;
+    // Brass mounting clip on the stair railing.
+    box(2.27,2.4,y-.035,y+.035,z-.09,z-.055,MATERIALS.brass);
+    round(x,y,z,.105,0,.034,silver);
+    round(x,y,z+.035,.081,0,.003,ivory);
+    round(x,y,z+.039,.103,.084,.006,silver);
+    tri([x,y+.066,z+.047],[x-.02,y,z+.047],[x+.02,y,z+.047],[0,0,1],crimson);
+    tri([x,y-.066,z+.047],[x+.02,y,z+.047],[x-.02,y,z+.047],[0,0,1],dark);
+  });
+  model('foyer-velvet-glove',()=>{
+    // Lens mounted against the portrait canvas, on the room-facing side.
+    round(-2.6,2,-3.895,.145,.108,.023,silver,'x');
+    round(-2.6,2,-3.87,.105,0,.006,lens,'x');
+    box(-3.87,-3.84,2.033,2.105,-2.64,-2.615,silver);
+    box(-3.87,-3.85,1.76,1.87,-2.59,-2.574,MATERIALS.brass);
+  });
+  model('foyer-oil-lantern',()=>{
+    const x=-2.52,y=1.83,z=-2.56;
+    cylinder(x,z,.073,y-.112,y-.085,12,MATERIALS.brass);
+    cylinder(x,z,.047,y-.085,y+.063,12,MATERIALS.glass);
+    cylinder(x,z,.068,y+.064,y+.088,12,MATERIALS.brass);
+    for(const dx of [-.051,.051])for(const dz of [-.037,.037])box(x+dx-.009,x+dx+.009,y-.09,y+.073,z+dz-.009,z+dz+.009,MATERIALS.iron);
+    cylinder(x,z,.024,y+.088,y+.12,10,MATERIALS.brass);
+    round(x,y+.126,z,.043,.03,.012,MATERIALS.brass);
+  });
+
   return {
+    environmentIndexCount,
+    discoveryRanges,
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),
     colors: new Float32Array(col),
@@ -537,6 +615,7 @@ export function createFoyerEnvironment(canvas, options = {}) {
   let lost = false;
   let disposed = false;
   let lightPower = 1.0;
+  let physicalObjects = true;
   const onStatus = (s) => { try { options.onStatus?.(s); } catch { /* hooks must not break rendering */ } };
 
   const init = () => {
@@ -632,7 +711,7 @@ export function createFoyerEnvironment(canvas, options = {}) {
     gl.uniform3fv(loc.uEye, FOYER_CAMERA.eye);
     gl.uniform2f(loc.uRes, w, h);
     // One indexed draw call for the whole foyer.
-    gl.drawElements(gl.TRIANGLES, mesh.indices.length, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, physicalObjects ? mesh.indices.length : mesh.environmentIndexCount, gl.UNSIGNED_SHORT, 0);
     return true;
   };
 
@@ -665,6 +744,7 @@ export function createFoyerEnvironment(canvas, options = {}) {
   return {
     isReady: () => ready && !lost && !disposed,
     stats: () => ({ ...mesh.stats, drawCalls: 1, lost }),
+    setPhysicalObjects(on) { physicalObjects = Boolean(on); },
     setLantern(on) {
       lightPower = on ? 1.35 : 1.0;
       if (!lost) draw();

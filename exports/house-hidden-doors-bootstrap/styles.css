@@ -374,3 +374,7 @@ section.panel-box h3 { font-family: Georgia, 'Times New Roman', serif; font-size
   .dial-controls { grid-template-columns: repeat(3,1fr); }
   .dial-controls button { min-height: 44px; }
 }
+
+/* Physical models remain in the room; the overlay marks a completed find. */
+.hidden-obj.physical-obj.found-obj { opacity: 1; pointer-events: none; }
+.physical-obj .found-check { pointer-events:none; filter:drop-shadow(0 1px 2px #171411); }

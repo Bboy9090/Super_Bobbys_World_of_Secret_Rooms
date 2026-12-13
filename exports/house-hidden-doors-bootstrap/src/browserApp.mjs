@@ -754,7 +754,9 @@ function renderSceneStage(room) {
   // The SVG keeps the hotspots; the painted backdrop is dropped only in that case.
   const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
   const use3DFoyer = !!env && env.isReady();
+  const physicalFoyer = use3DFoyer && !state.newGamePlus;
   if (use3DFoyer) {
+    env.setPhysicalObjects(physicalFoyer);
     foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
     viewport.append(foyerCanvas);
     env.setLantern(arcade.lanternOn);
@@ -762,10 +764,11 @@ function renderSceneStage(room) {
   }
   viewport.dataset.envRenderer = use3DFoyer ? "webgl-foyer" : "svg-backdrop";
   viewport.dataset.envStatus = state.currentRoom === "foyer" ? foyerEnvStatus : "not-applicable";
+  viewport.dataset.discoveryRenderer = physicalFoyer ? "physical-mesh" : "illustrated";
   envTag.textContent = state.currentRoom !== "foyer"
     ? ""
     : use3DFoyer
-      ? "Environment: 3D foyer (WebGL)"
+      ? `Environment: 3D foyer (WebGL) · ${physicalFoyer ? "Physical discoveries" : "Illustrated discoveries (NG+)"}`
       : `Environment: 2D painted backdrop${foyerEnvStatus === "unavailable" ? " (WebGL unavailable)" : ` (${foyerEnvStatus})`}`;
   const showHint = arcade.hintTargetId && Date.now() < arcade.hintUntil;
   const hintObj = showHint ? objs.find((o) => o.id === arcade.hintTargetId && !o.found) : null;
@@ -795,12 +798,13 @@ function renderSceneStage(room) {
     g.setAttribute("transform", `translate(${obj.x}, ${obj.y}) scale(${obj.scale})`);
     g.setAttribute("class", `hidden-obj${obj.found ? " found-obj" : ""}${obj.locked ? " locked-obj" : ""}`);
     g.dataset.hotspot = obj.id;
+    if (physicalFoyer) g.classList.add("physical-obj");
     g.setAttribute("role", "button");
     g.setAttribute("tabindex", obj.found ? "-1" : "0");
     g.setAttribute("aria-label", obj.label);
     g.innerHTML = `
       <circle cx="0" cy="0" r="24" fill="transparent" />
-      ${drawObjectGlyph(obj.icon, obj.isStory)}
+      ${physicalFoyer ? (obj.found ? '<path class="found-check" d="M-8 0 L-2 6 L10 -8" fill="none" stroke="#ead39d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' : "") : drawObjectGlyph(obj.icon, obj.isStory)}
       <title>${obj.locked ? obj.lockReason : obj.label}</title>
     `;
     g.addEventListener("click", (evt) => {
