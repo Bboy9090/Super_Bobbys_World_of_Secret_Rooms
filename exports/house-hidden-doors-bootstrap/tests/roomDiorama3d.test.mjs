@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ROOM_GLB_ASSETS, createRoomDiorama3D, parseGlbMesh } from '../src/roomDiorama3d.mjs';
+import { ROOM_GLB_ASSETS, createRoomDiorama3D, parseGlbMesh, describeGlbAssetState } from '../src/roomDiorama3d.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,4 +107,26 @@ test('createRoomDiorama3D degrades safely without WebGL and renders cleanly with
   assert.equal(diorama.render('foyer', 1.2, true), true);
   assert.equal(draws, 1);
   diorama.dispose();
+});
+
+test('caption reports a loaded sculpted GLB only when the asset actually loaded', () => {
+  assert.equal(describeGlbAssetState({ status: 'loaded' }), 'Sculpted GLB loaded');
+});
+
+test('caption reports fallback and reason when a GLB fails (negative case: never claims loaded)', () => {
+  const text = describeGlbAssetState({ status: 'failed', reason: 'HTTP 404' });
+  assert.match(text, /failed to load/);
+  assert.match(text, /HTTP 404/);
+  assert.match(text, /fallback box/);
+  assert.doesNotMatch(text, /Sculpted GLB loaded/);
+});
+
+test('caption stays in loading state until an outcome is recorded (no implied success)', () => {
+  assert.equal(describeGlbAssetState(undefined), 'Sculpted GLB loading…');
+  assert.equal(describeGlbAssetState({ status: 'loading' }), 'Sculpted GLB loading…');
+  assert.doesNotMatch(describeGlbAssetState({ status: 'loading' }), /loaded/);
+});
+
+test('GLB parser rejects non-GLB bytes instead of returning a mesh (negative case)', () => {
+  assert.throws(() => parseGlbMesh(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).buffer));
 });

@@ -8,10 +8,21 @@ import {
   normalizeSeed,
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
-import { createRoomDiorama3D } from "./roomDiorama3d.mjs";
+import { createRoomDiorama3D, describeGlbAssetState } from "./roomDiorama3d.mjs";
+import { createFoyerEnvironment, foyerViewBoxAnchors } from "./foyerEnvironment3d.mjs";
 
 const diorama3d =
-  typeof document !== "undefined" ? createRoomDiorama3D(document.querySelector("#room-diorama-3d")) : null;
+  typeof document !== "undefined"
+    ? createRoomDiorama3D(document.querySelector("#room-diorama-3d"), { onAssetState: () => updateDioramaCaption() })
+    : null;
+
+function updateDioramaCaption() {
+  const dioramaSub = typeof document !== "undefined" ? document.querySelector("#diorama-sub") : null;
+  if (!dioramaSub) return;
+  dioramaSub.textContent = diorama3d
+    ? describeGlbAssetState(diorama3d.getAssetState(state.currentRoom))
+    : "Sculpted GLB preview unavailable (WebGL not available in this context)";
+}
 
 const dioramaMotionPreference = typeof window !== "undefined"
   ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
@@ -53,17 +64,89 @@ function playTone(freq, dur = 0.14, type = "triangle", slide = 1.4) {
 }
 
 // Persistent arcade meta (stars, best times, bonus hidden objects found)
-function loadMeta() {
+// Arcade metadata persistence. Every outcome is reported; nothing is dropped silently.
+//   no stored record        -> fresh defaults, no notice
+//   valid stored record     -> loaded, no notice
+//   unreadable stored record -> preserved under a fresh quarantine key BEFORE anything
+//                              may replace it. If preservation cannot be verified, the
+//                              original is left in place and new saves are refused.
+//   storage unreadable      -> fresh defaults, persistent notice, saves refused
+// The quarantine prefix is collision-safe: keys are chosen by checking for a free slot,
+// existing quarantined records are never overwritten, and each write is read back.
+const metaQuarantinePrefix = metaKey + ":unreadable:";
+const freshMeta = () => ({ stars: {}, bestTimes: {}, highScore: 0 });
+function isValidMeta(m) {
+  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const isStars = (v) => Number.isInteger(v) && v >= 0 && v <= 3;
+  const isTime = (v) => Number.isFinite(v) && v >= 0;
+  if (!plain(m) || !plain(m.stars) || !plain(m.bestTimes)) return false;
+  if (!Object.values(m.stars).every(isStars)) return false;
+  if (!Object.values(m.bestTimes).every(isTime)) return false;
+  return m.highScore === undefined || (Number.isFinite(m.highScore) && m.highScore >= 0);
+}
+function quarantineRaw(raw) {
   try {
-    const raw = localStorage.getItem(metaKey);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return { stars: {}, bestTimes: {}, highScore: 0 };
+    let key = null;
+    for (let i = 1; i < 10000; i += 1) {
+      const candidate = metaQuarantinePrefix + i;
+      if (localStorage.getItem(candidate) === null) { key = candidate; break; }
+    }
+    if (key === null) return { ok: false, reason: "no free quarantine slot" };
+    localStorage.setItem(key, raw);
+    if (localStorage.getItem(key) !== raw) return { ok: false, reason: "verification read-back failed" };
+    return { ok: true, key };
+  } catch (error) {
+    const reason = error && error.name === "QuotaExceededError" ? "browser storage is full" : "browser storage is unavailable";
+    return { ok: false, reason };
+  }
+}
+let metaLoadProblem = null;   // persists for the session; only a reload re-evaluates it
+let metaSaveFailure = null;   // cleared by a later successful save of the same record
+let metaOriginalKept = false; // true while an unpreserved unreadable original occupies metaKey
+function renderMetaNotice() {
+  const el = document.querySelector("#meta-notice");
+  if (!el) return;
+  const text = [metaSaveFailure, metaLoadProblem].filter(Boolean).join(" ");
+  el.textContent = text;
+  el.hidden = text === "";
+}
+function loadMeta() {
+  let raw;
+  try {
+    raw = localStorage.getItem(metaKey);
+  } catch {
+    return { meta: freshMeta(), problem: "Arcade records could not be read because browser storage is unavailable. Progress will not be kept after this page closes." };
+  }
+  if (raw === null) return { meta: freshMeta(), problem: null };
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
+  if (isValidMeta(parsed)) return { meta: parsed, problem: null };
+  const quarantine = quarantineRaw(raw);
+  if (quarantine.ok) {
+    return { meta: freshMeta(), problem: `Saved arcade records were unreadable and were preserved as "${quarantine.key}". New progress is saved in their place.` };
+  }
+  metaOriginalKept = true;
+  return { meta: freshMeta(), problem: `Saved arcade records are unreadable and could not be preserved (${quarantine.reason}). The original record was left untouched, so new progress will not be saved until this is resolved.` };
 }
 function saveMeta(m) {
-  try { localStorage.setItem(metaKey, JSON.stringify(m)); } catch {}
+  if (metaOriginalKept) {
+    metaSaveFailure = "Progress was NOT saved because the unreadable original record could not be preserved. Free browser storage and reload to try again.";
+    renderMetaNotice();
+    return false;
+  }
+  try {
+    localStorage.setItem(metaKey, JSON.stringify(m));
+    metaSaveFailure = null;
+  } catch (error) {
+    const reason = error && error.name === "QuotaExceededError" ? "browser storage is full" : "browser storage is unavailable";
+    metaSaveFailure = `Progress was NOT saved because ${reason}. It will be lost when you leave this page.`;
+  }
+  renderMetaNotice();
+  return metaSaveFailure === null;
 }
 
+const initialMeta = loadMeta();
+metaLoadProblem = initialMeta.problem;
 let arcade = {
   timedMode: true,
   newGamePlus: false,
@@ -82,7 +165,7 @@ let arcade = {
   foundBonus: {}, // { roomId: [id, ...] }
   roomCleared: {}, // { roomId: true }
   timeExpired: false,
-  meta: loadMeta(),
+  meta: initialMeta.meta,
 };
 
 function currentModifier() {
@@ -106,6 +189,8 @@ const ROOM_SCENES = {
     storyPositions: {
       "brass-key": { x: 158, y: 356, icon: "key", scale: 1.0 },
       "foyer-door-plaque": { x: 782, y: 176, icon: "plaque", scale: 1.0 },
+      // Wave 24 fix: this canonical clue had no authored position and fell back to the door centre.
+      "foyer-wall-seam": { x: 132, y: 174, icon: "plaque", scale: 1.0 },
     },
     bonusItems: [
       { id: "foyer-pocket-watch", label: "Pocket Watch", x: 312, y: 274, icon: "watch" },
@@ -369,14 +454,36 @@ function setStatus(message) {
   statusEl.textContent = message;
 }
 
+function foyerScene3DActive() {
+  const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
+  return !!env && env.isReady();
+}
+
 function getRoomObjects(room) {
-  const sceneCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
+  const baseCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
+  let sceneCfg = baseCfg;
+  let pool = null;
+  if (foyerScene3DActive()) {
+    // Foyer hotspots sit on projected 3D anchors (see foyerEnvironment3d.mjs).
+    // NG+ permutes within the projected pool, so placements stay on visible surfaces.
+    const anchors = foyerViewBoxAnchors();
+    sceneCfg = {
+      ...baseCfg,
+      storyPositions: Object.fromEntries(
+        [...new Set([...Object.keys(baseCfg.storyPositions), ...room.hotspots.map((h) => h.id)])]
+          .map((k) => [k, { ...(baseCfg.storyPositions[k] || { icon: "plaque", scale: 1.0 }), ...(anchors.byHotspot[k] || {}) }]),
+      ),
+      bonusItems: (baseCfg.bonusItems || []).map((b) => ({ ...b, ...(anchors.byHotspot[b.id] || {}) })),
+    };
+    pool = anchors.pool;
+  }
   const layout = permuteRoomLayout(
     state.currentRoom,
     sceneCfg.storyPositions,
     sceneCfg.bonusItems || [],
     state.seed ?? arcade.seed,
     Boolean(state.newGamePlus),
+    pool,
   );
   const storyObjs = room.hotspots.map((h) => {
     const pos = layout.storyPositions[h.id] || { x: 500, y: 250, icon: "plaque", scale: 1 };
@@ -485,10 +592,7 @@ function updateHud() {
   if (dioramaTitle) {
     dioramaTitle.textContent = `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
   }
-  const dioramaSub = document.querySelector("#diorama-sub");
-  if (dioramaSub && !diorama3d) {
-    dioramaSub.textContent = "Sculpted GLB preview ready (WebGL unavailable in this context)";
-  }
+  updateDioramaCaption();
   renderDiorama();
 }
 
@@ -535,10 +639,15 @@ function checkRoomCompletion() {
   }
 }
 
-function dispatch(action) {
+// Applies one or more reducer actions as a single transaction. Every action is applied
+// to a copy of the state; the live state changes only if all of them succeed. A rejection
+// anywhere leaves the game exactly as it was and returns false.
+function dispatchAll(actions) {
   try {
+    let next = state;
+    for (const action of actions) next = reduceGameAction(next, graph, action);
     const prevRoom = state.currentRoom;
-    state = reduceGameAction(state, graph, action);
+    state = next;
     if (state.currentRoom !== prevRoom) {
       // Fresh stage timer when entering a new room!
       arcade.timeLeft = activeStageSeconds();
@@ -548,9 +657,14 @@ function dispatch(action) {
       arcade.combo = 1;
     }
     render();
+    return true;
   } catch (error) {
     setStatus(error instanceof Error ? error.message : String(error));
+    return false;
   }
+}
+function dispatch(action) {
+  return dispatchAll([action]);
 }
 
 function activateObject(obj, viewport, evt) {
@@ -565,13 +679,17 @@ function activateObject(obj, viewport, evt) {
 
   if (obj.isStory) {
     const h = obj.hotspot;
-    if (h.kind === "item") {
-      dispatch({ type: ACTIONS.PICK_UP_ITEM, itemId: h.id });
-    } else {
-      dispatch({ type: ACTIONS.DISCOVER_SECRET, secretId: h.id });
-      if (h.revealsDoor) {
-        dispatch({ type: ACTIONS.REVEAL_DOOR, doorId: h.revealsDoor });
-      }
+    const actions = h.kind === "item"
+      ? [{ type: ACTIONS.PICK_UP_ITEM, itemId: h.id }]
+      : [
+          { type: ACTIONS.DISCOVER_SECRET, secretId: h.id },
+          ...(h.revealsDoor ? [{ type: ACTIONS.REVEAL_DOOR, doorId: h.revealsDoor }] : []),
+        ];
+    if (!dispatchAll(actions)) {
+      // Rejected as one transaction: the reducer's reason stays on screen, nothing changes.
+      arcade.hintTargetId = null;
+      updateHud();
+      return;
     }
     awardFind(obj, viewport, evt);
     setStatus(`Found key clue: ${obj.label}!`);
@@ -584,6 +702,26 @@ function activateObject(obj, viewport, evt) {
   arcade.hintTargetId = null;
   checkRoomCompletion();
   updateHud();
+}
+
+// One shared foyer WebGL context, reused across re-renders (creating a context
+// per render would exhaust the browser's context budget). `undefined` = not tried.
+let foyerCanvas = null;
+let foyerEnv = undefined;
+let foyerEnvStatus = "not-started";
+function getFoyerEnvironment() {
+  if (foyerEnv !== undefined) return foyerEnv;
+  if (typeof document === "undefined") { foyerEnv = null; return null; }
+  foyerCanvas = document.createElement("canvas");
+  foyerCanvas.className = "foyer-env-canvas";
+  foyerCanvas.setAttribute("aria-hidden", "true");
+  const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  foyerEnv = createFoyerEnvironment(foyerCanvas, {
+    reducedMotion,
+    onStatus: (s) => { foyerEnvStatus = s; },
+  });
+  if (!foyerEnv) foyerEnvStatus = "unavailable";
+  return foyerEnv;
 }
 
 function renderSceneStage(room) {
@@ -603,12 +741,32 @@ function renderSceneStage(room) {
     <span>Found: <b style="color:#34D399">${foundCount}/${objs.length}</b>${best ? ` &bull; Best: ${best}s` : ""}</span>
   `;
   stage.append(bar);
+  const envTag = document.createElement("span");
+  envTag.className = "env-tag";
+  bar.append(envTag);
 
   const mod = currentModifier();
   const viewport = document.createElement("div");
   viewport.className = `scene-viewport${mod.mirrorMist ? " mirror-mist" : ""}`;
 
   const pal = sceneCfg.palette;
+  // Foyer uses the 3D environment behind the SVG layer when WebGL is available.
+  // The SVG keeps the hotspots; the painted backdrop is dropped only in that case.
+  const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
+  const use3DFoyer = !!env && env.isReady();
+  if (use3DFoyer) {
+    foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
+    viewport.append(foyerCanvas);
+    env.setLantern(arcade.lanternOn);
+    env.render();
+  }
+  viewport.dataset.envRenderer = use3DFoyer ? "webgl-foyer" : "svg-backdrop";
+  viewport.dataset.envStatus = state.currentRoom === "foyer" ? foyerEnvStatus : "not-applicable";
+  envTag.textContent = state.currentRoom !== "foyer"
+    ? ""
+    : use3DFoyer
+      ? "Environment: 3D foyer (WebGL)"
+      : `Environment: 2D painted backdrop${foyerEnvStatus === "unavailable" ? " (WebGL unavailable)" : ` (${foyerEnvStatus})`}`;
   const showHint = arcade.hintTargetId && Date.now() < arcade.hintUntil;
   const hintObj = showHint ? objs.find((o) => o.id === arcade.hintTargetId && !o.found) : null;
 
@@ -628,7 +786,7 @@ function renderSceneStage(room) {
         <stop offset="100%" stop-color="${pal.glow}" stop-opacity="0"/>
       </radialGradient>
     </defs>
-    ${sceneCfg.backdrop()}
+    ${use3DFoyer ? "" : sceneCfg.backdrop()}
   `;
 
   // Render clickable hidden objects right inside the SVG artwork
@@ -985,14 +1143,18 @@ document.querySelector("#sfx-toggle").addEventListener("click", (e) => {
 });
 
 document.querySelector("#save").addEventListener("click", () => {
-  localStorage.setItem(saveKey, serializeSave(state));
-  setStatus("Investigation progress saved.");
+  try {
+    localStorage.setItem(saveKey, serializeSave(state));
+    setStatus("Investigation progress saved.");
+  } catch {
+    setStatus("Could not save investigation. Your current progress is still open; check browser storage and retry.");
+  }
 });
 
 document.querySelector("#load").addEventListener("click", () => {
-  const serialized = localStorage.getItem(saveKey);
-  if (!serialized) return setStatus("No saved investigation found.");
   try {
+    const serialized = localStorage.getItem(saveKey);
+    if (!serialized) return setStatus("No saved investigation found.");
     state = parseSave(serialized, graph);
     arcade.newGamePlus = Boolean(state.newGamePlus);
     if (state.seed) arcade.seed = state.seed;
@@ -1000,8 +1162,8 @@ document.querySelector("#load").addEventListener("click", () => {
     arcade.timeExpired = false;
     render();
     setStatus("Saved investigation restored.");
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error));
+  } catch {
+    setStatus("Could not load investigation. The saved data is invalid or browser storage is unavailable.");
   }
 });
 
@@ -1060,3 +1222,5 @@ if (dioramaMotionPreference?.addEventListener) {
   dioramaMotionPreference?.addListener?.(syncDioramaMotion);
 }
 syncDioramaMotion();
+
+renderMetaNotice();

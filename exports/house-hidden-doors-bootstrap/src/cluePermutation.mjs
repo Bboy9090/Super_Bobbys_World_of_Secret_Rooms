@@ -171,7 +171,7 @@ export const ROOM_ANCHOR_POOLS = Object.freeze({
   ]),
 });
 
-export function permuteRoomLayout(roomId, baseStoryPositions, baseBonusItems, seed, enabled) {
+export function permuteRoomLayout(roomId, baseStoryPositions, baseBonusItems, seed, enabled, poolOverride = null) {
   if (!enabled) {
     return {
       storyPositions: { ...baseStoryPositions },
@@ -179,7 +179,7 @@ export function permuteRoomLayout(roomId, baseStoryPositions, baseBonusItems, se
     };
   }
 
-  const pool = ROOM_ANCHOR_POOLS[roomId];
+  const pool = poolOverride || ROOM_ANCHOR_POOLS[roomId];
   const storyKeys = Object.keys(baseStoryPositions);
   if (!pool || pool.length < storyKeys.length + baseBonusItems.length) {
     return {

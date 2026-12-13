@@ -228,7 +228,16 @@ void main() {
 }
 `;
 
-export function createRoomDiorama3D(canvas) {
+export function describeGlbAssetState(state) {
+  if (state && state.status === 'loaded') return 'Sculpted GLB loaded';
+  if (state && state.status === 'context-lost') return 'Renderer context lost — relic preview paused (reload the page to restore)';
+  if (state && state.status === 'failed') {
+    return `Sculpted GLB failed to load (${state.reason || 'unknown error'}) — showing fallback box`;
+  }
+  return 'Sculpted GLB loading…';
+}
+
+export function createRoomDiorama3D(canvas, options = {}) {
   if (!canvas || typeof canvas.getContext !== 'function') return null;
   let gl = null;
   try {
@@ -297,20 +306,52 @@ export function createRoomDiorama3D(canvas) {
   };
 
   const gpuMeshes = { fallback: upload(createFallbackBoxMesh()) };
+  const assetStates = {};
   let disposed = false;
+  const notify = () => {
+    try { options.onAssetState?.(); } catch { /* caller UI errors must not break rendering */ }
+  };
+
+  // A lost WebGL context invalidates every GPU resource here. Restoring it would
+  // need a full re-upload, which is not implemented, so the state stays truthful.
+  let rendererLost = false;
+  if (typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      rendererLost = true;
+      notify();
+    }, false);
+  }
 
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
     const uniqueUrls = [...new Set(Object.values(ROOM_GLB_ASSETS))];
     for (const url of uniqueUrls) {
+      assetStates[url] = { status: 'loading' };
+      const fail = (reason) => { assetStates[url] = { status: 'failed', reason }; notify(); };
       fetch(url)
-        .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .then((buf) => {
-          if (!buf || disposed || gl.isContextLost()) return;
-          gpuMeshes[url] = upload(parseGlbMesh(buf));
+        .then((res) => {
+          if (!res.ok) { fail(`HTTP ${res.status}`); return null; }
+          return res.arrayBuffer();
         })
-        .catch(() => {});
+        .then((buf) => {
+          if (buf === null || disposed || gl.isContextLost()) return;
+          try {
+            gpuMeshes[url] = upload(parseGlbMesh(buf));
+            assetStates[url] = { status: 'loaded' };
+            notify();
+          } catch (err) {
+            fail(`parse error: ${err && err.message ? err.message : err}`);
+          }
+        })
+        .catch((err) => fail(`network: ${err && err.message ? err.message : err}`));
     }
   }
+
+  const getAssetState = (roomId) => {
+    if (rendererLost) return { status: 'context-lost' };
+    const url = ROOM_GLB_ASSETS[roomId] || ROOM_GLB_ASSETS.foyer;
+    return assetStates[url] || { status: 'loading' };
+  };
 
   function render(roomId = 'foyer', timeSec = 0, lanternOn = false) {
     if (disposed || gl.isContextLost()) return false;
@@ -353,5 +394,5 @@ export function createRoomDiorama3D(canvas) {
     gl.deleteProgram(program);
   }
 
-  return { isWebGL: true, render, dispose };
+  return { isWebGL: true, render, dispose, getAssetState, getRendererState: () => (rendererLost || gl.isContextLost() ? 'context-lost' : 'ready') };
 }

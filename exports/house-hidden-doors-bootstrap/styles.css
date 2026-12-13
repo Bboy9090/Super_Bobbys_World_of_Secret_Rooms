@@ -150,6 +150,13 @@ button:focus-visible, a.btn-ghost:focus-visible { outline: 2px solid var(--cyan)
   width: 100%;
   height: 100%;
 }
+.scene-svg { position: relative; z-index: 1; }
+.foyer-env-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  display: block; pointer-events: none; z-index: 0;
+}
+.foyer-env-canvas.mirror-mist { transform: scaleX(-1); }
+.env-tag { font-size: 11px; color: var(--cyan); white-space: nowrap; }
 .hidden-obj {
   cursor: pointer;
   transition: filter 0.18s ease, opacity 0.28s ease;
@@ -291,4 +298,79 @@ section.panel-box h3 { margin: 0 0 10px; font-size: 13px; text-transform: upperc
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+
+/* Recovery 26R: investigation-first presentation; no changes to scene geometry. */
+:root {
+  --bg: #161b1b;
+  --surface: #252b28;
+  --surface2: #303630;
+  --border: rgba(190, 170, 126, .28);
+  --gold: #e2c48d;
+  --text: #f2eadb;
+  --muted: #bcbcae;
+  --cyan: #9ed9d8;
+  --emerald: #9fd8ad;
+}
+body { background: radial-gradient(ellipse at 50% 0%, #3a3930 0%, transparent 52rem), linear-gradient(145deg,#181e1c,#101716 75%); }
+.shell { width: min(1280px, calc(100% - 32px)); padding-top: 14px; }
+.topbar { padding: 8px 0 10px; gap: 10px; border-bottom-color: #76664b; }
+.brand-block { min-width: 0; }
+.topbar h1 { font-family: Georgia, 'Times New Roman', serif; font-size: clamp(1.3rem, 2.4vw, 2rem); font-weight: 500; letter-spacing: .015em; color: #f6e9d1; }
+.eyebrow { color: #c5ae83; font-size: .66rem; letter-spacing: .13em; }
+.hud-pill { border-radius: 5px; background: linear-gradient(180deg,#30382f,#222a26); border-color: #645c48; }
+.hud-pill strong { color: #f2eadb; }
+.timer-pill strong { color: var(--gold); }
+.combo-pill strong { color: var(--emerald); }
+.control-bar { gap: 6px; margin: 9px 0 7px; }
+.btn-group { gap: 6px; }
+button, a.btn-ghost, .ctrl-select { border-radius: 5px; background: linear-gradient(180deg,#353d35,#272e29); border-color: #615b49; color: var(--text); }
+.btn-booster { background: linear-gradient(180deg,#584b34,#3b3225); color: #f1d49c; border-color: #9d8253; }
+.btn-freeze { background: linear-gradient(180deg,#304745,#283836); color: #c2e8e5; border-color: #668e88; }
+.btn-lantern.active { background: #5b4a2b; }
+.btn-ngplus.active { background: #493f59; }
+button:focus-visible, a.btn-ghost:focus-visible, .ctrl-select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.timer-track { height: 4px; }
+#status { min-height: 20px; margin: 3px 0 6px; }
+.room-head { margin: 0 0 4px; gap: 6px; }
+.room-head h2 { font: 500 1.6rem Georgia, 'Times New Roman', serif; color: #f1dfbf; }
+.room-description { color: #d2cab8; margin-bottom: 8px; }
+.scene-stage { border-radius: 6px; border-color: #9b8154; background: #131916; box-shadow: 0 14px 35px #080c0ba0; }
+.scene-stage-bar { display: grid; grid-template-columns: minmax(0,1fr) auto auto; background: #29312b; color: #d4c8af; gap: 8px; padding: 8px 12px; }
+.scene-stage-bar strong { color: #e6c992; }
+.env-tag { color: #a6cdc6; white-space: normal; font-size: 10px; }
+.target-tray { background: #252c27; }
+.target-chip { border-radius: 5px; background: #33382e; }
+section.panel-box, .diorama-bar { background: linear-gradient(150deg,#30372e,#232a25); border-color: #756548; border-radius: 6px; }
+section.panel-box h3 { font-family: Georgia, 'Times New Roman', serif; font-size: 1rem; letter-spacing: .05em; }
+.door-card { background: #30362d; border-radius: 5px; }
+.diorama-bar { align-items: flex-start; margin: 12px 0 0; }
+#room-diorama-3d { background: #171e1a; border-radius: 5px; }
+.inv-tag { border-radius: 5px; color: #e8d3a6; background: #4a402c; border-color: #99805a; }
+@media (max-width: 600px) {
+  .shell { width: calc(100% - 16px); padding-top: 6px; }
+  .topbar { display: block; padding: 3px 0 7px; }
+  .topbar h1 { font-size: 1.27rem; }
+  .eyebrow { font-size: .57rem; letter-spacing: .07em; }
+  .hud-strip { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; margin-top: 7px; }
+  .hud-pill { min-width: 0; padding: 3px 2px; }
+  .hud-pill .pill-lbl { font-size: 8px; }
+  .hud-pill strong { font-size: .85rem; }
+  .control-bar { display: grid; gap: 5px; }
+  .control-bar .btn-group { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+  .control-bar button, .control-bar a.btn-ghost, .ctrl-select { min-width: 0; min-height: 44px; padding: 4px 5px; font-size: 11px; line-height: 1.2; justify-content: center; text-align: center; white-space: normal; }
+  .ctrl-select { width: 100%; grid-column: span 2; }
+  .room-head h2 { font-size: 1.3rem; }
+  .room-description { font-size: 12px; line-height: 1.35; }
+  .scene-stage-bar { grid-template-columns: 1fr auto; gap: 4px; padding: 7px 8px; font-size: 11px; }
+  .scene-stage-bar > span:first-child { grid-column: 1 / -1; }
+  .env-tag { text-align: right; }
+  .target-tray { padding: 8px; gap: 4px; }
+  .target-chip { font-size: 11px; padding: 5px 7px; }
+  .door-grid { grid-template-columns: minmax(0,1fr); }
+  .lower-grid { gap: 6px; }
+  section.panel-box { padding: 10px; margin-bottom: 8px; }
+  .dial-controls { grid-template-columns: repeat(3,1fr); }
+  .dial-controls button { min-height: 44px; }
 }

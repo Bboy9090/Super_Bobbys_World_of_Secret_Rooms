@@ -55,7 +55,7 @@ async function until(fn, label, ms=20000) {
   await call("Page.addScriptToEvaluateOnNewDocument",{source:"("+(()=>{
     const proto=WebGLRenderingContext.prototype;
     const locations=new WeakSet(), origGet=proto.getUniformLocation, origMatrix=proto.uniformMatrix4fv, origDraw=proto.drawElements;
-    window.__dioramaProbe={matrices:[],maxIndices:0};
+    window.__dioramaProbe={matrices:[],maxIndices:0,drawCalls:0,countsSeen:[]};
     proto.getUniformLocation=function(program,name){
       const location=origGet.call(this,program,name);
       if(location && name==="uModel" && this.canvas.id==="room-diorama-3d")locations.add(location);
@@ -72,7 +72,7 @@ async function until(fn, label, ms=20000) {
     };
     proto.drawElements=function(mode,count,type,offset){
       const result=origDraw.call(this,mode,count,type,offset);
-      if(this.canvas.id==="room-diorama-3d")window.__dioramaProbe.maxIndices=Math.max(window.__dioramaProbe.maxIndices,count);
+      if(this.canvas.id==="room-diorama-3d"){window.__dioramaProbe.maxIndices=Math.max(window.__dioramaProbe.maxIndices,count);window.__dioramaProbe.drawCalls+=1;window.__dioramaProbe.countsSeen.push(count);}
       return result;
     };
   }).toString()+")()"});
@@ -84,7 +84,7 @@ async function until(fn, label, ms=20000) {
     const url="http://127.0.0.1:"+port+"/index.html?motion="+motion;
     await call("Page.navigate",{url});
     await until(()=>evaluate("location.href==="+JSON.stringify(url)+" && document.readyState==='complete' && window.__dioramaProbe?.maxIndices>36"),"real sculpted GLB draw");
-    return evaluate("({width:innerWidth,reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,mesh:window.__dioramaProbe.maxIndices,save:localStorage.getItem('bobbys-house-hidden-doors:save:v1'),layout:(()=>{const b=document.querySelector('.diorama-bar').getBoundingClientRect();return [...document.querySelector('.diorama-bar').children].map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,barLeft:b.left,barRight:b.right,top:r.top,bottom:r.bottom};});})()})");
+    return evaluate("({width:innerWidth,reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,mesh:window.__dioramaProbe.maxIndices,drawCalls:window.__dioramaProbe.drawCalls,countsSeen:[...new Set(window.__dioramaProbe.countsSeen)],save:localStorage.getItem('bobbys-house-hidden-doors:save:v1'),layout:(()=>{const b=document.querySelector('.diorama-bar').getBoundingClientRect();return [...document.querySelector('.diorama-bar').children].map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,barLeft:b.left,barRight:b.right,top:r.top,bottom:r.bottom};});})()})");
   }
   async function sample(){
     await evaluate("window.__dioramaProbe.matrices.length=0");

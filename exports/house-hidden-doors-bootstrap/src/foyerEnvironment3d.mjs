@@ -1,0 +1,630 @@
+// Procedural 3D foyer environment (WebGL 1, zero dependencies, offline).
+//
+// Wave 24 upgrade: detailed architectural forms (turned balusters, fluted
+// columns, chandelier arms, raised door panels), reusable material definitions,
+// and balanced warm/cool lighting. Materials are per-vertex colour with simple
+// Blinn-Phong specular. This is NOT physically based shading: no PBR, no
+// reflections, no shadows, no ray tracing, no volumetrics.
+//
+// Hotspots are SVG overlays. Their viewport positions are computed by projecting
+// the 3D anchor points below through the same fixed camera used for drawing, so
+// each glyph sits on the visible object it names. Picking is still the SVG
+// element's own pointer/keyboard handling. No raycasting is implemented.
+
+export const FOYER_CAMERA = Object.freeze({
+  eye: [0, 0.92, 4.0],
+  target: [0, 0.92, -5.0],
+  fovY: 36 * Math.PI / 180,
+  near: 0.1,
+  far: 40,
+});
+
+export const FOYER_KEY_LIGHT = Object.freeze({ position: [0, 3.2, 0.2], color: [1.0, 0.74, 0.42], power: 1.0 });
+export const FOYER_FILL_LIGHT = Object.freeze({ position: [-3.4, 3.0, 2.2], color: [0.45, 0.6, 0.95], power: 0.55 });
+
+// Reusable material definitions. `c` = base colour, `e` = emissive strength,
+// `s` = specular strength, `sh` = shininess exponent.
+export const MATERIALS = Object.freeze({
+  walnut: { c: [0.29, 0.19, 0.12], e: 0, s: 0.22, sh: 24 },
+  oak: { c: [0.36, 0.25, 0.16], e: 0, s: 0.3, sh: 30 },
+  floor: { c: [0.30, 0.20, 0.12], e: 0, s: 0.35, sh: 40 },
+  floorDark: { c: [0.22, 0.14, 0.09], e: 0, s: 0.3, sh: 40 },
+  brass: { c: [0.85, 0.66, 0.30], e: 0, s: 0.9, sh: 60 },
+  iron: { c: [0.20, 0.20, 0.23], e: 0, s: 0.6, sh: 30 },
+  stone: { c: [0.36, 0.34, 0.37], e: 0, s: 0.05, sh: 4 },
+  plaster: { c: [0.14, 0.12, 0.19], e: 0, s: 0.05, sh: 4 },
+  wainscot: { c: [0.22, 0.16, 0.13], e: 0, s: 0.2, sh: 16 },
+  fabricRed: { c: [0.36, 0.11, 0.15], e: 0, s: 0.05, sh: 4 },
+  fabricGold: { c: [0.77, 0.60, 0.28], e: 0, s: 0.15, sh: 10 },
+  glass: { c: [0.85, 0.92, 1.0], e: 0.35, s: 1.0, sh: 80 },
+  candleWax: { c: [0.95, 0.9, 0.78], e: 0, s: 0.1, sh: 8 },
+  flame: { c: [1.0, 0.85, 0.5], e: 1.0, s: 0, sh: 1 },
+  canvas: { c: [0.10, 0.07, 0.15], e: 0, s: 0.05, sh: 4 },
+  recess: { c: [0.03, 0.025, 0.05], e: 0, s: 0, sh: 1 },
+});
+
+// Anchor pool in world space (points on visible surfaces).
+export const FOYER_ANCHOR_POOL = Object.freeze({
+  'wall-seam-west': [-3.99, 1.25, -3.7],
+  'console-top': [-3.35, 0.92, -4.45],
+  'rug-center': [0.5, 0.05, 0.4],
+  'baluster-stair': [2.36, 1.2, -0.42],
+  'portrait-canvas': [-3.93, 2.0, -2.6],
+  'coat-hook': [-2.52, 1.83, -2.6],
+  'door-head': [0.0, 2.45, -4.78],
+  'back-wall-plaster': [-1.5, 2.9, -4.97],
+});
+
+// Canonical foyer hotspot identifiers -> anchor name. Identifiers are unchanged.
+export const FOYER_HOTSPOT_ANCHORS = Object.freeze({
+  'foyer-wall-seam': 'wall-seam-west',
+  'foyer-pocket-watch': 'console-top',
+  'foyer-wax-seal': 'rug-center',
+  'foyer-silver-compass': 'baluster-stair',
+  'foyer-velvet-glove': 'portrait-canvas',
+  'foyer-oil-lantern': 'coat-hook',
+  'brass-key': 'back-wall-plaster',
+  'foyer-door-plaque': 'door-head',
+});
+
+// ---- math -----------------------------------------------------------------
+
+function perspective(fovY, aspect, near, far) {
+  const f = 1 / Math.tan(fovY / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0,
+  ]);
+}
+
+function lookAt(eye, target, up) {
+  let zx = eye[0] - target[0];
+  let zy = eye[1] - target[1];
+  let zz = eye[2] - target[2];
+  let l = Math.hypot(zx, zy, zz);
+  zx /= l; zy /= l; zz /= l;
+  let xx = up[1] * zz - up[2] * zy;
+  let xy = up[2] * zx - up[0] * zz;
+  let xz = up[0] * zy - up[1] * zx;
+  l = Math.hypot(xx, xy, xz);
+  xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+    1,
+  ]);
+}
+
+function multiply(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c += 1) {
+    for (let r = 0; r < 4; r += 1) {
+      let s = 0;
+      for (let k = 0; k < 4; k += 1) s += a[k * 4 + r] * b[c * 4 + k];
+      out[c * 4 + r] = s;
+    }
+  }
+  return out;
+}
+
+function fixedViewProjection(aspect) {
+  return multiply(
+    perspective(FOYER_CAMERA.fovY, aspect, FOYER_CAMERA.near, FOYER_CAMERA.far),
+    lookAt(FOYER_CAMERA.eye, FOYER_CAMERA.target, [0, 1, 0]),
+  );
+}
+
+/**
+ * Projects a world point into the 1000x500 SVG viewBox used by the scene layer.
+ * Pure math (no GL), so layout code can call it before a context exists.
+ */
+export function projectFoyerPoint(p, aspect = 2) {
+  const m = fixedViewProjection(aspect);
+  const [x, y, z] = p;
+  const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+  const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+  const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+  const ndcX = cx / cw;
+  const ndcY = cy / cw;
+  return { x: ((ndcX + 1) / 2) * 1000, y: ((1 - ndcY) / 2) * 500 };
+}
+
+/** Returns { hotspotId: {x,y} } and the full pool as {x,y} list, all in viewBox units. */
+export function foyerViewBoxAnchors() {
+  const byName = {};
+  for (const [name, p] of Object.entries(FOYER_ANCHOR_POOL)) byName[name] = projectFoyerPoint(p);
+  const byHotspot = {};
+  for (const [hotspotId, name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) byHotspot[hotspotId] = byName[name];
+  return { byHotspot, pool: Object.values(byName) };
+}
+
+// ---- geometry -------------------------------------------------------------
+
+export function buildFoyerMesh() {
+  const pos = [];
+  const nor = [];
+  const col = [];
+  const mat = [];
+  const idx = [];
+  let boxes = 0;
+  let cylinders = 0;
+
+  const quad = (p0, p1, p2, p3, n, m) => {
+    const b = pos.length / 3;
+    for (const p of [p0, p1, p2, p3]) pos.push(p[0], p[1], p[2]);
+    for (let i = 0; i < 4; i += 1) {
+      nor.push(n[0], n[1], n[2]);
+      col.push(m.c[0], m.c[1], m.c[2]);
+      mat.push(m.e, m.s, m.sh);
+    }
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  };
+  const tri = (p0, p1, p2, n, m) => quad(p0, p1, p2, p2, n, m);
+
+  const box = (x0, x1, y0, y1, z0, z1, m) => {
+    boxes += 1;
+    quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], m);
+    quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], m);
+    quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], m);
+    quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], m);
+    quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], m);
+    quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], m);
+  };
+
+  // Vertical cylinder with `sides` facets, optional end caps.
+  const cylinder = (cx, cz, r, y0, y1, sides, m, caps = true) => {
+    cylinders += 1;
+    const pts = [];
+    for (let i = 0; i < sides; i += 1) {
+      const a = (Math.PI * 2 * i) / sides;
+      pts.push([cx + Math.cos(a) * r, cz + Math.sin(a) * r]);
+    }
+    for (let i = 0; i < sides; i += 1) {
+      const a0 = pts[i];
+      const a1 = pts[(i + 1) % sides];
+      const ang = (Math.PI * 2 * (i + 0.5)) / sides;
+      const n = [Math.cos(ang), 0, Math.sin(ang)];
+      quad([a0[0], y0, a0[1]], [a1[0], y0, a1[1]], [a1[0], y1, a1[1]], [a0[0], y1, a0[1]], n, m);
+    }
+    if (caps) {
+      for (let i = 0; i < sides; i += 1) {
+        const a0 = pts[i];
+        const a1 = pts[(i + 1) % sides];
+        tri([cx, y1, cz], [a0[0], y1, a0[1]], [a1[0], y1, a1[1]], [0, 1, 0], m);
+        tri([cx, y0, cz], [a1[0], y0, a1[1]], [a0[0], y0, a0[1]], [0, -1, 0], m);
+      }
+    }
+  };
+
+  const ROOM = { x0: -4, x1: 4, z0: -5, z1: 4.5, h: 4.2 };
+
+  // Floor with plank seams and alternating board tone.
+  box(ROOM.x0, ROOM.x1, -0.1, 0, ROOM.z0, ROOM.z1, MATERIALS.floor);
+  for (let i = 0; i < 9; i += 1) {
+    const z = -4.6 + i * 1.1;
+    box(ROOM.x0, ROOM.x1, 0, 0.005, z, z + 0.04, MATERIALS.floorDark);
+  }
+  for (let i = 0; i < 8; i += 1) {
+    const x = -3.5 + i;
+    box(x, x + 0.03, 0, 0.004, ROOM.z0, ROOM.z1, MATERIALS.floorDark);
+  }
+
+  // Ceiling and layered walls: plaster field, wainscot cap rail, crown moulding.
+  box(ROOM.x0, ROOM.x1, ROOM.h, ROOM.h + 0.15, ROOM.z0, ROOM.z1, MATERIALS.plaster);
+  box(-4.15, -4.0, 0, ROOM.h, ROOM.z0, ROOM.z1, MATERIALS.plaster);
+  box(4.0, 4.15, 0, ROOM.h, ROOM.z0, ROOM.z1, MATERIALS.plaster);
+  box(-4.0, -1.1, 0, ROOM.h, ROOM.z0, -4.7, MATERIALS.plaster);
+  box(1.1, 4.0, 0, ROOM.h, ROOM.z0, -4.7, MATERIALS.plaster);
+  box(-1.1, 1.1, 3.7, ROOM.h, ROOM.z0, -4.7, MATERIALS.plaster);
+
+  // Wainscot panels with raised inset panels on the side walls.
+  box(-4.05, -4.0, 0, 1.0, ROOM.z0, ROOM.z1, MATERIALS.wainscot);
+  box(4.0, 4.05, 0, 1.0, ROOM.z0, ROOM.z1, MATERIALS.wainscot);
+  for (let i = 0; i < 4; i += 1) {
+    const z = -3.8 + i * 1.6;
+    box(-4.07, -4.05, 0.18, 0.82, z, z + 1.2, MATERIALS.wainscot);
+    box(4.05, 4.07, 0.18, 0.82, z, z + 1.2, MATERIALS.wainscot);
+  }
+  box(-4.0, -1.1, 0, 1.0, -4.72, -4.7, MATERIALS.wainscot);
+  box(1.1, 4.0, 0, 1.0, -4.72, -4.7, MATERIALS.wainscot);
+  box(-4.12, -4.0, 0, 0.14, ROOM.z0, ROOM.z1, MATERIALS.brass);
+  box(4.0, 4.12, 0, 0.14, ROOM.z0, ROOM.z1, MATERIALS.brass);
+  box(-4.0, -1.1, 0, 0.14, -4.78, -4.7, MATERIALS.brass);
+  box(1.1, 4.0, 0, 0.14, -4.78, -4.7, MATERIALS.brass);
+  box(-4.16, -4.0, 3.95, 4.2, ROOM.z0, ROOM.z1, MATERIALS.stone);
+  box(4.0, 4.16, 3.95, 4.2, ROOM.z0, ROOM.z1, MATERIALS.stone);
+  box(-4.2, -4.0, 3.82, 3.95, ROOM.z0, ROOM.z1, MATERIALS.brass);
+  box(4.0, 4.2, 3.82, 3.95, ROOM.z0, ROOM.z1, MATERIALS.brass);
+
+  // Fluted columns flanking the archway, with plinth and capital.
+  for (const cx of [-1.3, 1.3]) {
+    box(cx - 0.2, cx + 0.2, 0, 0.2, -4.85, -4.45, MATERIALS.stone);
+    cylinder(cx, -4.65, 0.16, 0.2, 3.7, 10, MATERIALS.stone);
+    box(cx - 0.22, cx + 0.22, 3.7, 3.82, -4.87, -4.43, MATERIALS.stone);
+    cylinder(cx, -4.65, 0.09, 3.82, 3.9, 8, MATERIALS.brass);
+  }
+
+  // Grand archway: recessed opening, voussoir stones and a brass trim band.
+  box(-1.1, 1.1, 0, 3.7, -5.3, -5.0, MATERIALS.recess);
+  const springY = 2.6;
+  const r = 1.1;
+  for (let i = 0; i <= 12; i += 1) {
+    const a = (Math.PI * i) / 12;
+    const cx = Math.cos(a) * (r + 0.11);
+    const cy = springY + Math.sin(a) * (r + 0.11);
+    box(cx - 0.16, cx + 0.16, cy - 0.16, cy + 0.16, -4.78, -4.5, MATERIALS.stone);
+    box(cx - 0.2, cx + 0.2, cy - 0.2, cy + 0.2, -4.5, -4.47, MATERIALS.brass);
+  }
+  box(-1.3, -1.1, 0, springY, -4.78, -4.5, MATERIALS.stone);
+  box(1.1, 1.3, 0, springY, -4.78, -4.5, MATERIALS.stone);
+
+  // Double doors: raised frame, two moulded panels per leaf, turned brass handles.
+  for (const side of [-1, 1]) {
+    const x0 = side < 0 ? -1.1 : 0.01;
+    const x1 = side < 0 ? -0.01 : 1.1;
+    box(x0, x1, 0, 2.6, -4.9, -4.84, MATERIALS.walnut);
+    for (const [py0, py1] of [[0.15, 1.2], [1.35, 2.4]]) {
+      box(x0 + 0.1, x1 - 0.1, py0, py1, -4.84, -4.82, MATERIALS.walnut);
+      box(x0 + 0.16, x1 - 0.16, py0 + 0.06, py1 - 0.06, -4.82, -4.8, MATERIALS.oak);
+    }
+    const hx = side < 0 ? x1 - 0.08 : x0 + 0.08;
+    cylinder(hx, -4.76, 0.035, 0.98, 1.12, 8, MATERIALS.brass);
+    box(hx - 0.01, hx + 0.01, 1.0, 1.1, -4.79, -4.72, MATERIALS.brass);
+  }
+
+  // Chandelier: stem, crown ring, arms and glass candle shades with flames.
+  cylinder(0, 0.2, 0.035, 3.3, 4.2, 8, MATERIALS.brass);
+  cylinder(0, 0.2, 0.5, 3.28, 3.36, 16, MATERIALS.brass);
+  for (let i = 0; i < 8; i += 1) {
+    const a = (Math.PI * 2 * i) / 8;
+    const x = Math.cos(a) * 0.5;
+    const z = 0.2 + Math.sin(a) * 0.5;
+    box(Math.min(0, x), Math.max(0, x), 3.33, 3.36, Math.min(0.2, z), Math.max(0.2, z), MATERIALS.brass);
+    cylinder(x, z, 0.06, 3.36, 3.5, 8, MATERIALS.candleWax);
+    cylinder(x, z, 0.07, 3.5, 3.66, 8, MATERIALS.glass, false);
+    cylinder(x, z, 0.03, 3.5, 3.6, 6, MATERIALS.flame, false);
+  }
+
+  // Grand staircase: solid stringers, oak treads, turned balusters and a rail.
+  const STEPS = 9;
+  for (let i = 0; i < STEPS; i += 1) {
+    const top = 0.2 * (i + 1);
+    const zf = 1.2 - i * 0.36;
+    box(2.4, 3.9, 0, top, zf - 0.36, zf, MATERIALS.oak);
+    box(2.4, 3.9, top - 0.02, top + 0.02, zf - 0.36, zf + 0.02, MATERIALS.walnut);
+    const bx = 2.36;
+    cylinder(bx, zf - 0.18, 0.045, top, top + 0.42, 8, MATERIALS.walnut);
+    cylinder(bx, zf - 0.18, 0.06, top + 0.2, top + 0.24, 8, MATERIALS.brass, false);
+    box(bx - 0.04, bx + 0.04, top + 0.4, top + 0.46, zf - 0.22, zf - 0.14, MATERIALS.walnut);
+  }
+  // Newel post and handrail segments following the stair slope.
+  cylinder(2.36, 1.2 - 0.18, 0.08, 0, 1.1, 10, MATERIALS.walnut);
+  for (let i = 0; i < STEPS - 1; i += 1) {
+    const top = 0.2 * (i + 1);
+    const zf = 1.2 - i * 0.36;
+    box(2.34, 2.42, top + 0.44, top + 0.52, zf - 0.36, zf - 0.27, MATERIALS.walnut);
+  }
+
+  // Console table with turned legs, drawer, and a brass lamp with glass shade.
+  box(-3.6, -2.2, 0.78, 0.86, -4.7, -4.2, MATERIALS.walnut);
+  box(-3.6, -2.2, 0.66, 0.74, -4.66, -4.24, MATERIALS.walnut);
+  box(-3.2, -2.6, 0.58, 0.66, -4.64, -4.26, MATERIALS.brass);
+  for (const x of [-3.5, -2.3]) cylinder(x, -4.45, 0.05, 0, 0.78, 8, MATERIALS.walnut);
+  cylinder(-2.9, -4.45, 0.04, 0.86, 1.0, 10, MATERIALS.brass);
+  cylinder(-2.9, -4.45, 0.12, 1.0, 1.02, 12, MATERIALS.brass);
+  cylinder(-2.9, -4.45, 0.13, 1.02, 1.3, 12, MATERIALS.glass, false);
+
+  // Grandfather clock: plinth, case, hood with columns, brass dial.
+  box(-3.7, -3.1, 0, 0.1, 1.55, 2.25, MATERIALS.walnut);
+  box(-3.66, -3.14, 0.1, 2.0, 1.6, 2.2, MATERIALS.walnut);
+  box(-3.75, -3.05, 2.0, 2.5, 1.55, 2.25, MATERIALS.walnut);
+  cylinder(-3.46, 1.58, 0.1, 2.5, 2.6, 8, MATERIALS.brass);
+  cylinder(-3.4, 1.7, 0.16, 1.45, 1.6, 12, MATERIALS.brass);
+  box(-3.5, -3.3, 1.6, 1.9, 1.58, 1.6, MATERIALS.brass);
+
+  // Coat rack: iron base, fluted post, curved-look hooks.
+  cylinder(-2.7, -2.75, 0.2, 0, 0.05, 12, MATERIALS.iron);
+  cylinder(-2.7, -2.75, 0.03, 0.05, 2.0, 8, MATERIALS.walnut);
+  for (let i = 0; i < 3; i += 1) {
+    const a = -Math.PI / 3 + i * (Math.PI / 3);
+    cylinder(-2.7 + Math.cos(a) * 0.14, -2.75 + Math.sin(a) * 0.14, 0.02, 1.84, 1.9, 6, MATERIALS.brass, false);
+  }
+  for (let i = 0; i < 3; i += 1) box(-2.6, -2.45, 1.8, 1.86, -2.62 + i * 0.05, -2.58 + i * 0.05, MATERIALS.brass);
+
+  // Framed portrait: gilded frame with inner moulding and dark canvas.
+  box(-4.0, -3.94, 1.5, 2.6, -3.2, -2.0, MATERIALS.brass);
+  box(-3.94, -3.93, 1.56, 2.54, -3.14, -2.06, MATERIALS.walnut);
+  box(-3.93, -3.92, 1.62, 2.48, -3.1, -2.1, MATERIALS.canvas);
+
+  // Rug: red field, gold border, and fringe along the short ends.
+  box(-1.3, 1.3, 0, 0.02, -0.6, 1.4, MATERIALS.fabricRed);
+  box(-1.3, 1.3, 0.02, 0.03, 1.32, 1.4, MATERIALS.fabricGold);
+  box(-1.3, 1.3, 0.02, 0.03, -0.6, -0.52, MATERIALS.fabricGold);
+  box(-1.3, -1.22, 0.02, 0.03, -0.6, 1.4, MATERIALS.fabricGold);
+  box(1.22, 1.3, 0.02, 0.03, -0.6, 1.4, MATERIALS.fabricGold);
+  for (let i = 0; i < 12; i += 1) {
+    const x = -1.25 + i * 0.22;
+    box(x, x + 0.03, 0, 0.01, 1.4, 1.46, MATERIALS.fabricGold);
+    box(x, x + 0.03, 0, 0.01, -0.66, -0.6, MATERIALS.fabricGold);
+  }
+
+  return {
+    positions: new Float32Array(pos),
+    normals: new Float32Array(nor),
+    colors: new Float32Array(col),
+    materials: new Float32Array(mat),
+    indices: new Uint16Array(idx),
+    stats: {
+      boxes,
+      cylinders,
+      vertices: pos.length / 3,
+      triangles: idx.length / 3,
+    },
+  };
+}
+
+// ---- shaders --------------------------------------------------------------
+
+const VERT = `
+attribute vec3 aPos;
+attribute vec3 aNor;
+attribute vec3 aCol;
+attribute vec3 aMat;
+uniform mat4 uVP;
+varying vec3 vN;
+varying vec3 vW;
+varying vec3 vC;
+varying vec3 vM;
+void main() {
+  vN = aNor;
+  vW = aPos;
+  vC = aCol;
+  vM = aMat;
+  gl_Position = uVP * vec4(aPos, 1.0);
+}
+`;
+
+const FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec3 vN;
+varying vec3 vW;
+varying vec3 vC;
+varying vec3 vM;
+uniform vec3 uKeyPos;
+uniform vec3 uKeyCol;
+uniform float uKeyPower;
+uniform vec3 uFillPos;
+uniform vec3 uFillCol;
+uniform float uFillPower;
+uniform vec3 uEye;
+uniform vec2 uRes;
+void main() {
+  vec3 N = normalize(vN);
+  vec3 V = normalize(uEye - vW);
+  float shin = max(vM.z, 1.0);
+
+  vec3 toKey = uKeyPos - vW;
+  float dk = length(toKey);
+  vec3 Lk = toKey / max(dk, 0.0001);
+  float attK = 1.0 / (1.0 + 0.32 * dk + 0.18 * dk * dk);
+  float ndlK = max(dot(N, Lk), 0.0);
+  vec3 Hk = normalize(Lk + V);
+  float specK = pow(max(dot(N, Hk), 0.0), shin) * vM.y;
+  vec3 keyTerm = uKeyCol * uKeyPower * attK * (ndlK * 2.4 + specK * 2.0);
+
+  vec3 toFill = uFillPos - vW;
+  float df = length(toFill);
+  vec3 Lf = toFill / max(df, 0.0001);
+  float attF = 1.0 / (1.0 + 0.25 * df + 0.12 * df * df);
+  float ndlF = max(dot(N, Lf), 0.0);
+  vec3 fillTerm = uFillCol * uFillPower * attF * ndlF * 2.0;
+
+  vec3 ambient = mix(vec3(0.07, 0.08, 0.14), vec3(0.15, 0.16, 0.24), 0.5 + 0.5 * N.y);
+  vec3 lit = vC * (ambient + keyTerm + fillTerm) + vC * vM.x;
+  lit += vec3(1.0, 0.85, 0.6) * vM.x * 0.25;
+
+  float fog = clamp((length(vW - uEye) - 6.0) / 9.0, 0.0, 1.0);
+  lit = mix(lit, vec3(0.05, 0.04, 0.08), fog * 0.7);
+
+  vec2 uv = gl_FragCoord.xy / uRes;
+  float vig = smoothstep(0.95, 0.35, distance(uv, vec2(0.5)));
+  lit *= mix(0.55, 1.0, vig);
+  gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+}
+`;
+
+// ---- environment ----------------------------------------------------------
+
+function compile(gl, type, src) {
+  const s = gl.createShader(type);
+  if (!s) return null;
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    gl.deleteShader(s);
+    return null;
+  }
+  return s;
+}
+
+/**
+ * Creates the foyer environment on a canvas. Returns null when WebGL is
+ * unavailable. `onStatus(status)` receives 'ready' | 'context-lost' | 'restored'.
+ * Drawing is on demand (no animation loop): the camera is fixed so the hotspot
+ * projection stays exact, and motion preferences need no special handling.
+ */
+export function createFoyerEnvironment(canvas, options = {}) {
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  let gl = null;
+  try {
+    gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true })
+      || canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true });
+  } catch {
+    gl = null;
+  }
+  if (!gl) return null;
+
+  const mesh = buildFoyerMesh();
+  let program = null;
+  let loc = null;
+  let buffers = null;
+  let lost = false;
+  let disposed = false;
+  let lightPower = 1.0;
+  const onStatus = (s) => { try { options.onStatus?.(s); } catch { /* hooks must not break rendering */ } };
+
+  const init = () => {
+    const vs = compile(gl, gl.VERTEX_SHADER, VERT);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, FRAG);
+    if (!vs || !fs) return false;
+    program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+    loc = {
+      aPos: gl.getAttribLocation(program, 'aPos'),
+      aNor: gl.getAttribLocation(program, 'aNor'),
+      aCol: gl.getAttribLocation(program, 'aCol'),
+      aMat: gl.getAttribLocation(program, 'aMat'),
+      uVP: gl.getUniformLocation(program, 'uVP'),
+      uKeyPos: gl.getUniformLocation(program, 'uKeyPos'),
+      uKeyCol: gl.getUniformLocation(program, 'uKeyCol'),
+      uKeyPower: gl.getUniformLocation(program, 'uKeyPower'),
+      uFillPos: gl.getUniformLocation(program, 'uFillPos'),
+      uFillCol: gl.getUniformLocation(program, 'uFillCol'),
+      uFillPower: gl.getUniformLocation(program, 'uFillPower'),
+      uEye: gl.getUniformLocation(program, 'uEye'),
+      uRes: gl.getUniformLocation(program, 'uRes'),
+    };
+    const mk = (target, data) => {
+      const b = gl.createBuffer();
+      gl.bindBuffer(target, b);
+      gl.bufferData(target, data, gl.STATIC_DRAW);
+      return b;
+    };
+    buffers = {
+      pos: mk(gl.ARRAY_BUFFER, mesh.positions),
+      nor: mk(gl.ARRAY_BUFFER, mesh.normals),
+      col: mk(gl.ARRAY_BUFFER, mesh.colors),
+      mat: mk(gl.ARRAY_BUFFER, mesh.materials),
+      ibo: mk(gl.ELEMENT_ARRAY_BUFFER, mesh.indices),
+    };
+    return true;
+  };
+
+  const ready = init();
+
+  const resize = () => {
+    const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+    const cssW = canvas.clientWidth || 0;
+    const cssH = canvas.clientHeight || 0;
+    const w = Math.max(160, Math.round((cssW || 1000) * dpr));
+    const h = Math.max(80, Math.round((cssH || 500) * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    return { w, h };
+  };
+
+  const draw = () => {
+    if (disposed || lost || !ready || !program) return false;
+    const { w, h } = resize();
+    gl.viewport(0, 0, w, h);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.CULL_FACE);
+    gl.clearColor(0.03, 0.03, 0.06, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(program);
+
+    const vp = fixedViewProjection(w / h);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
+    gl.enableVertexAttribArray(loc.aPos);
+    gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.nor);
+    gl.enableVertexAttribArray(loc.aNor);
+    gl.vertexAttribPointer(loc.aNor, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.col);
+    gl.enableVertexAttribArray(loc.aCol);
+    gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.mat);
+    gl.enableVertexAttribArray(loc.aMat);
+    gl.vertexAttribPointer(loc.aMat, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.ibo);
+
+    gl.uniformMatrix4fv(loc.uVP, false, vp);
+    gl.uniform3fv(loc.uKeyPos, FOYER_KEY_LIGHT.position);
+    gl.uniform3fv(loc.uKeyCol, FOYER_KEY_LIGHT.color);
+    gl.uniform1f(loc.uKeyPower, FOYER_KEY_LIGHT.power * lightPower);
+    gl.uniform3fv(loc.uFillPos, FOYER_FILL_LIGHT.position);
+    gl.uniform3fv(loc.uFillCol, FOYER_FILL_LIGHT.color);
+    gl.uniform1f(loc.uFillPower, FOYER_FILL_LIGHT.power);
+    gl.uniform3fv(loc.uEye, FOYER_CAMERA.eye);
+    gl.uniform2f(loc.uRes, w, h);
+    // One indexed draw call for the whole foyer.
+    gl.drawElements(gl.TRIANGLES, mesh.indices.length, gl.UNSIGNED_SHORT, 0);
+    return true;
+  };
+
+  const onLost = (e) => {
+    e.preventDefault();
+    lost = true;
+    onStatus('context-lost');
+  };
+  const onRestored = () => {
+    lost = false;
+    program = null;
+    buffers = null;
+    const ok = init();
+    onStatus(ok ? 'restored' : 'context-lost');
+    draw();
+  };
+  canvas.addEventListener('webglcontextlost', onLost, false);
+  canvas.addEventListener('webglcontextrestored', onRestored, false);
+
+  // Redraw when the CSS size changes (viewport resize, mobile rotation).
+  let resizeObserver = null;
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => { if (!disposed && !lost) draw(); });
+    resizeObserver.observe(canvas);
+  }
+
+  if (ready) onStatus('ready');
+  else onStatus('context-lost');
+
+  return {
+    isReady: () => ready && !lost && !disposed,
+    stats: () => ({ ...mesh.stats, drawCalls: 1, lost }),
+    setLantern(on) {
+      lightPower = on ? 1.35 : 1.0;
+      if (!lost) draw();
+    },
+    render: () => draw(),
+    dispose() {
+      disposed = true;
+      resizeObserver?.disconnect();
+      canvas.removeEventListener('webglcontextlost', onLost);
+      canvas.removeEventListener('webglcontextrestored', onRestored);
+      if (buffers) for (const b of Object.values(buffers)) gl.deleteBuffer(b);
+      if (program) gl.deleteProgram(program);
+    },
+  };
+}

@@ -12,10 +12,13 @@
     "build:frontend": "cd client && npm run build",
     "build": "npm run build:backend && npm run build:frontend",
     "test:backend": "cd backend && cargo test",
-    "test:frontend": "cd client && npm test",
-    "test": "npm run test:backend && npm run test:frontend",
+    "test:game": "cd exports/house-hidden-doors-bootstrap && npm test",
+    "test:e2e": "cd exports/house-hidden-doors-bootstrap && node e2e/diorama-accessibility.e2e.cjs",
+    "check:client": "cd client && npm run lint && npm run build",
+    "test": "npm run test:backend && npm run test:game && npm run test:client && npm run check:client",
     "docker:up": "docker-compose up --build",
-    "docker:down": "docker-compose down"
+    "docker:down": "docker-compose down",
+    "test:client": "cd client && npm test"
   },
   "keywords": [
     "rust",
