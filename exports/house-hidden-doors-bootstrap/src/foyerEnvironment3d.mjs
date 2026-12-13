@@ -19,23 +19,23 @@ export const FOYER_CAMERA = Object.freeze({
   far: 40,
 });
 
-export const FOYER_KEY_LIGHT = Object.freeze({ position: [0, 3.2, 0.2], color: [1.0, 0.74, 0.42], power: 1.0 });
-export const FOYER_FILL_LIGHT = Object.freeze({ position: [-3.4, 3.0, 2.2], color: [0.45, 0.6, 0.95], power: 0.55 });
+export const FOYER_KEY_LIGHT = Object.freeze({ position: [0, 2.8, -2.9], color: [1.0, 0.77, 0.48], power: 1.75 });
+export const FOYER_FILL_LIGHT = Object.freeze({ position: [-3.4, 3.0, 2.2], color: [0.45, 0.6, 0.95], power: 0.9 });
 
 // Reusable material definitions. `c` = base colour, `e` = emissive strength,
 // `s` = specular strength, `sh` = shininess exponent.
 export const MATERIALS = Object.freeze({
-  walnut: { c: [0.29, 0.19, 0.12], e: 0, s: 0.22, sh: 24 },
-  oak: { c: [0.36, 0.25, 0.16], e: 0, s: 0.3, sh: 30 },
-  floor: { c: [0.30, 0.20, 0.12], e: 0, s: 0.35, sh: 40 },
-  floorDark: { c: [0.22, 0.14, 0.09], e: 0, s: 0.3, sh: 40 },
+  walnut: { t: 1, c: [0.29, 0.19, 0.12], e: 0, s: 0.22, sh: 24 },
+  oak: { t: 1, c: [0.36, 0.25, 0.16], e: 0, s: 0.3, sh: 30 },
+  floor: { t: 1, c: [0.30, 0.20, 0.12], e: 0, s: 0.35, sh: 40 },
+  floorDark: { t: 1, c: [0.22, 0.14, 0.09], e: 0, s: 0.3, sh: 40 },
   brass: { c: [0.85, 0.66, 0.30], e: 0, s: 0.9, sh: 60 },
   iron: { c: [0.20, 0.20, 0.23], e: 0, s: 0.6, sh: 30 },
-  stone: { c: [0.36, 0.34, 0.37], e: 0, s: 0.05, sh: 4 },
-  plaster: { c: [0.14, 0.12, 0.19], e: 0, s: 0.05, sh: 4 },
-  wainscot: { c: [0.22, 0.16, 0.13], e: 0, s: 0.2, sh: 16 },
-  fabricRed: { c: [0.36, 0.11, 0.15], e: 0, s: 0.05, sh: 4 },
-  fabricGold: { c: [0.77, 0.60, 0.28], e: 0, s: 0.15, sh: 10 },
+  stone: { t: 2, c: [0.36, 0.34, 0.37], e: 0, s: 0.05, sh: 4 },
+  plaster: { t: 2, c: [0.19, 0.24, 0.22], e: 0, s: 0.05, sh: 4 },
+  wainscot: { t: 1, c: [0.22, 0.16, 0.13], e: 0, s: 0.2, sh: 16 },
+  fabricRed: { t: 3, c: [0.36, 0.11, 0.15], e: 0, s: 0.05, sh: 4 },
+  fabricGold: { t: 3, c: [0.77, 0.60, 0.28], e: 0, s: 0.15, sh: 10 },
   glass: { c: [0.85, 0.92, 1.0], e: 0.35, s: 1.0, sh: 80 },
   candleWax: { c: [0.95, 0.9, 0.78], e: 0, s: 0.1, sh: 8 },
   flame: { c: [1.0, 0.85, 0.5], e: 1.0, s: 0, sh: 1 },
@@ -165,7 +165,7 @@ export function buildFoyerMesh() {
     for (let i = 0; i < 4; i += 1) {
       nor.push(n[0], n[1], n[2]);
       col.push(m.c[0], m.c[1], m.c[2]);
-      mat.push(m.e, m.s, m.sh);
+      mat.push(m.e, m.s, m.sh, m.t ?? 0);
     }
     idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
   };
@@ -246,6 +246,16 @@ export function buildFoyerMesh() {
   box(-4.2, -4.0, 3.82, 3.95, ROOM.z0, ROOM.z1, MATERIALS.brass);
   box(4.0, 4.2, 3.82, 3.95, ROOM.z0, ROOM.z1, MATERIALS.brass);
 
+  // Rear wall raised joinery, cap rails and narrow picture mouldings.
+  for (const side of [-1, 1]) {
+    const x0 = side < 0 ? -3.86 : 1.55;
+    const x1 = side < 0 ? -1.55 : 3.86;
+    box(x0, x1, 0.91, 1.04, -4.70, -4.60, MATERIALS.oak);
+    box(x0, x1, 1.12, 1.17, -4.70, -4.64, MATERIALS.walnut);
+    for (const y of [1.43, 3.13]) box(x0, x1, y, y + 0.045, -4.70, -4.64, MATERIALS.walnut);
+    for (const x of [x0, x1 - 0.045]) box(x, x + 0.045, 1.43, 3.18, -4.70, -4.64, MATERIALS.walnut);
+  }
+
   // Fluted columns flanking the archway, with plinth and capital.
   for (const cx of [-1.3, 1.3]) {
     box(cx - 0.2, cx + 0.2, 0, 0.2, -4.85, -4.45, MATERIALS.stone);
@@ -258,13 +268,16 @@ export function buildFoyerMesh() {
   box(-1.1, 1.1, 0, 3.7, -5.3, -5.0, MATERIALS.recess);
   const springY = 2.6;
   const r = 1.1;
-  for (let i = 0; i <= 12; i += 1) {
-    const a = (Math.PI * i) / 12;
-    const cx = Math.cos(a) * (r + 0.11);
-    const cy = springY + Math.sin(a) * (r + 0.11);
-    box(cx - 0.16, cx + 0.16, cy - 0.16, cy + 0.16, -4.78, -4.5, MATERIALS.stone);
-    box(cx - 0.2, cx + 0.2, cy - 0.2, cy + 0.2, -4.5, -4.47, MATERIALS.brass);
-  }
+  const archBand = (inner, outer, z, material) => {
+    for (let i = 0; i < 48; i += 1) {
+      const a = Math.PI * i / 48, b = Math.PI * (i + 1) / 48;
+      const point = (r, a) => [r * Math.cos(a), springY + r * Math.sin(a), z];
+      quad(point(inner, a), point(outer, a), point(outer, b), point(inner, b), [0, 0, 1], material);
+    }
+  };
+  archBand(r, r + 0.27, -4.50, MATERIALS.stone);
+  archBand(r + 0.02, r + 0.055, -4.48, MATERIALS.brass);
+  archBand(r + 0.23, r + 0.27, -4.48, MATERIALS.brass);
   box(-1.3, -1.1, 0, springY, -4.78, -4.5, MATERIALS.stone);
   box(1.1, 1.3, 0, springY, -4.78, -4.5, MATERIALS.stone);
 
@@ -282,17 +295,20 @@ export function buildFoyerMesh() {
     box(hx - 0.01, hx + 0.01, 1.0, 1.1, -4.79, -4.72, MATERIALS.brass);
   }
 
-  // Chandelier: stem, crown ring, arms and glass candle shades with flames.
-  cylinder(0, 0.2, 0.035, 3.3, 4.2, 8, MATERIALS.brass);
-  cylinder(0, 0.2, 0.5, 3.28, 3.36, 16, MATERIALS.brass);
+  // Chandelier: visible rear-centred suspended candle crown.
+  const cz = -3.0, cy = 2.70;
+  cylinder(0, cz, 0.024, cy, 4.2, 12, MATERIALS.brass);
+  cylinder(0, cz, 0.11, cy - 0.12, cy + 0.12, 16, MATERIALS.brass);
   for (let i = 0; i < 8; i += 1) {
-    const a = (Math.PI * 2 * i) / 8;
-    const x = Math.cos(a) * 0.5;
-    const z = 0.2 + Math.sin(a) * 0.5;
-    box(Math.min(0, x), Math.max(0, x), 3.33, 3.36, Math.min(0.2, z), Math.max(0.2, z), MATERIALS.brass);
-    cylinder(x, z, 0.06, 3.36, 3.5, 8, MATERIALS.candleWax);
-    cylinder(x, z, 0.07, 3.5, 3.66, 8, MATERIALS.glass, false);
-    cylinder(x, z, 0.03, 3.5, 3.6, 6, MATERIALS.flame, false);
+    const a = Math.PI * 2 * i / 8;
+    const x = Math.cos(a) * 0.52, z = cz + Math.sin(a) * 0.52;
+    // Narrow horizontal arm, oriented radially rather than a filled rectangular wedge.
+    const nx = -Math.sin(a) * 0.022, nz = Math.cos(a) * 0.022;
+    quad([nx,cy,cz+nz],[x+nx,cy,z+nz],[x-nx,cy,z-nz],[-nx,cy,cz-nz],[0,1,0],MATERIALS.brass);
+    quad([nx,cy-.035,cz+nz],[x+nx,cy-.035,z+nz],[x+nx,cy,z+nz],[nx,cy,cz+nz],[nx/.022,0,nz/.022],MATERIALS.brass);
+    cylinder(x,z,0.075,cy-.035,cy+.015,12,MATERIALS.brass);
+    cylinder(x,z,0.037,cy+.015,cy+.17,12,MATERIALS.candleWax);
+    cylinder(x,z,0.019,cy+.17,cy+.24,8,MATERIALS.flame);
   }
 
   // Grand staircase: solid stringers, oak treads, turned balusters and a rail.
@@ -324,13 +340,22 @@ export function buildFoyerMesh() {
   cylinder(-2.9, -4.45, 0.12, 1.0, 1.02, 12, MATERIALS.brass);
   cylinder(-2.9, -4.45, 0.13, 1.02, 1.3, 12, MATERIALS.glass, false);
 
-  // Grandfather clock: plinth, case, hood with columns, brass dial.
-  box(-3.7, -3.1, 0, 0.1, 1.55, 2.25, MATERIALS.walnut);
-  box(-3.66, -3.14, 0.1, 2.0, 1.6, 2.2, MATERIALS.walnut);
-  box(-3.75, -3.05, 2.0, 2.5, 1.55, 2.25, MATERIALS.walnut);
-  cylinder(-3.46, 1.58, 0.1, 2.5, 2.6, 8, MATERIALS.brass);
-  cylinder(-3.4, 1.7, 0.16, 1.45, 1.6, 12, MATERIALS.brass);
-  box(-3.5, -3.3, 1.6, 1.9, 1.58, 1.6, MATERIALS.brass);
+  // Grandfather clock: rear-left case, face and pendulum on the visible front.
+  const clockX = -1.87, clockZ = -3.95;
+  box(clockX-.34,clockX+.34,0,.13,clockZ-.20,clockZ+.20,MATERIALS.walnut);
+  box(clockX-.26,clockX+.26,.13,2.18,clockZ-.15,clockZ+.15,MATERIALS.walnut);
+  box(clockX-.32,clockX+.32,2.13,2.23,clockZ-.19,clockZ+.19,MATERIALS.oak);
+  for (const x of [clockX-.24,clockX+.24]) box(x-.035,x+.035,.17,2.13,clockZ+.15,clockZ+.20,MATERIALS.oak);
+  const faceZ=clockZ+.205, faceY=1.86;
+  const disk=(x,y,r,z,m)=>{for(let i=0;i<40;i++){const a=2*Math.PI*i/40,b=2*Math.PI*(i+1)/40;tri([x,y,z],[x+r*Math.cos(a),y+r*Math.sin(a),z],[x+r*Math.cos(b),y+r*Math.sin(b),z],[0,0,1],m);}};
+  disk(clockX,faceY,.213,faceZ,MATERIALS.brass);
+  disk(clockX,faceY,.177,faceZ+.004,MATERIALS.candleWax);
+  for(let i=0;i<12;i++){const a=2*Math.PI*i/12;const x=clockX+.151*Math.cos(a),y=faceY+.151*Math.sin(a);box(x-.009,x+.009,y-.011,y+.011,faceZ+.005,faceZ+.010,MATERIALS.iron);}
+  box(clockX-.009,clockX+.009,faceY,faceY+.117,faceZ+.012,faceZ+.017,MATERIALS.iron);
+  box(clockX-.089,clockX,faceY-.009,faceY+.009,faceZ+.013,faceZ+.018,MATERIALS.iron);
+  box(clockX-.18,clockX+.18,.27,1.56,clockZ+.151,clockZ+.156,MATERIALS.recess);
+  box(clockX-.012,clockX+.012,.56,1.48,clockZ+.17,clockZ+.19,MATERIALS.brass);
+  disk(clockX,.59,.105,clockZ+.20,MATERIALS.brass);
 
   // Coat rack: iron base, fluted post, curved-look hooks.
   cylinder(-2.7, -2.75, 0.2, 0, 0.05, 12, MATERIALS.iron);
@@ -358,6 +383,23 @@ export function buildFoyerMesh() {
     box(x, x + 0.03, 0, 0.01, -0.66, -0.6, MATERIALS.fabricGold);
   }
 
+  // Woven geometric rug motifs, low-profile geometry on the existing rug surface.
+  const motif = (x,z,rx,rz,m,y=.032) => quad([x-rx,y,z],[x,y,z-rz],[x+rx,y,z],[x,y,z+rz],[0,1,0],m);
+  for (const z of [-.24,.4,1.04]) {
+    motif(0,z,.48,.25,MATERIALS.fabricGold);
+    motif(0,z,.40,.20,MATERIALS.fabricRed,.033);
+    motif(0,z,.19,.10,MATERIALS.fabricGold,.034);
+    for (const x of [-.78,.78]) {
+      motif(x,z,.13,.16,MATERIALS.fabricGold);
+      motif(x,z,.08,.105,MATERIALS.fabricRed,.033);
+    }
+  }
+  // A small stack of books at the far end of the console, clear of watch anchor.
+  box(-2.63,-2.27,.86,.92,-4.63,-4.35,MATERIALS.fabricRed);
+  box(-2.61,-2.29,.92,.962,-4.61,-4.37,MATERIALS.candleWax);
+  box(-2.65,-2.25,.962,.985,-4.64,-4.34,MATERIALS.walnut);
+  box(-2.59,-2.31,.985,1.045,-4.59,-4.39,MATERIALS.iron);
+
   return {
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),
@@ -379,12 +421,12 @@ const VERT = `
 attribute vec3 aPos;
 attribute vec3 aNor;
 attribute vec3 aCol;
-attribute vec3 aMat;
+attribute vec4 aMat;
 uniform mat4 uVP;
 varying vec3 vN;
 varying vec3 vW;
 varying vec3 vC;
-varying vec3 vM;
+varying vec4 vM;
 void main() {
   vN = aNor;
   vW = aPos;
@@ -403,7 +445,7 @@ precision mediump float;
 varying vec3 vN;
 varying vec3 vW;
 varying vec3 vC;
-varying vec3 vM;
+varying vec4 vM;
 uniform vec3 uKeyPos;
 uniform vec3 uKeyCol;
 uniform float uKeyPower;
@@ -433,17 +475,27 @@ void main() {
   float ndlF = max(dot(N, Lf), 0.0);
   vec3 fillTerm = uFillCol * uFillPower * attF * ndlF * 2.0;
 
-  vec3 ambient = mix(vec3(0.07, 0.08, 0.14), vec3(0.15, 0.16, 0.24), 0.5 + 0.5 * N.y);
-  vec3 lit = vC * (ambient + keyTerm + fillTerm) + vC * vM.x;
+  vec3 ambient = mix(vec3(0.13, 0.15, 0.17), vec3(0.23, 0.24, 0.25), 0.5 + 0.5 * N.y);
+  float grain = 1.0;
+  if (vM.w > 0.5 && vM.w < 1.5) {
+    float crossGrain = abs(N.y) > 0.5 ? vW.x : (abs(N.x) > 0.5 ? vW.z : vW.x);
+    float alongGrain = abs(N.y) > 0.5 ? vW.z : vW.y;
+    grain = 0.96 + 0.035 * sin(crossGrain * 92.0 + sin(alongGrain * 4.0) * 1.8 + sin(crossGrain * 12.0)) + 0.022 * sin(crossGrain * 31.0 + alongGrain * 2.0);
+  } else if (vM.w > 1.5 && vM.w < 2.5) {
+    grain = 0.98 + 0.018 * sin(vW.x * 44.0 + vW.y * 61.0 + sin(vW.z * 31.0)) + 0.012 * sin(vW.y * 103.0);
+  } else if (vM.w > 2.5) {
+    grain = 0.94 + 0.06 * sin(vW.x * 128.0) * sin(vW.z * 128.0);
+  }
+  vec3 lit = vC * grain * (ambient + keyTerm + fillTerm) + vC * vM.x;
   lit += vec3(1.0, 0.85, 0.6) * vM.x * 0.25;
 
   float fog = clamp((length(vW - uEye) - 6.0) / 9.0, 0.0, 1.0);
   lit = mix(lit, vec3(0.05, 0.04, 0.08), fog * 0.7);
 
   vec2 uv = gl_FragCoord.xy / uRes;
-  float vig = smoothstep(0.95, 0.35, distance(uv, vec2(0.5)));
+  float vig = 1.0 - smoothstep(0.35, 0.95, distance(uv, vec2(0.5)));
   lit *= mix(0.55, 1.0, vig);
-  gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+  gl_FragColor = vec4(pow(clamp(lit, 0.0, 1.0), vec3(0.72)), 1.0);
 }
 `;
 
@@ -567,7 +619,7 @@ export function createFoyerEnvironment(canvas, options = {}) {
     gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffers.mat);
     gl.enableVertexAttribArray(loc.aMat);
-    gl.vertexAttribPointer(loc.aMat, 3, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(loc.aMat, 4, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.ibo);
 
     gl.uniformMatrix4fv(loc.uVP, false, vp);
