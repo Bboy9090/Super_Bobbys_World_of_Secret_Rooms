@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bobby's House of Hidden Doors — Timed Seek &amp; Find Mystery</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230B1018'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%23F5B841'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -12,6 +13,11 @@
       <div class="brand-block">
         <p class="eyebrow">Bobby's Workshop Presents • Hidden-Object Mystery</p>
         <h1>Bobby's House of Hidden Doors</h1>
+      </div>
+      <div class="progress-block" aria-label="Investigation progress in this room">
+        <span class="pill-lbl">INVESTIGATION</span>
+        <span id="progress-text" class="progress-text">Clues 0 / 0 · Objects 0 / 0</span>
+        <div class="progress-track" aria-hidden="true"><div id="progress-fill" class="progress-fill"></div></div>
       </div>
       <div class="hud-strip" aria-label="Score and timer">
         <div class="hud-pill timer-pill" id="timer-pill">
@@ -51,17 +57,30 @@
         <button id="sfx-toggle" type="button" class="btn-ghost">SFX: ON</button>
       </div>
       <div class="btn-group boosters">
-        <button id="btn-hint" type="button" class="btn-booster">🔍 Magnifier (<span id="hint-count">3</span>)</button>
-        <button id="btn-freeze" type="button" class="btn-booster btn-freeze">❄️ Freeze +15s (<span id="freeze-count">2</span>)</button>
-        <button id="btn-lantern" type="button" class="btn-booster btn-lantern">🔦 Lantern</button>
+        <button id="btn-hint" type="button" class="btn-booster"><span class="booster-label">🔍 Magnifier (<span id="hint-count">3</span>)</span><small class="booster-note" id="booster-hint-note"></small></button>
+        <button id="btn-freeze" type="button" class="btn-booster btn-freeze"><span class="booster-label">❄️ Freeze +15s (<span id="freeze-count">2</span>)</span><small class="booster-note" id="booster-freeze-note"></small></button>
+        <button id="btn-lantern" type="button" class="btn-booster btn-lantern"><span class="booster-label">🔦 Lantern</span><small class="booster-note" id="booster-lantern-note"></small></button>
       </div>
     </nav>
 
+    <p class="persist-note">Saves are kept in this browser only. Clearing site data or using a private window removes them.</p>
     <div class="timer-track" aria-hidden="true"><div id="timer-bar" class="timer-bar"></div></div>
     <p id="status" role="status" aria-live="polite"></p>
+    <p id="meta-notice" role="alert" hidden></p>
+    <section class="diorama-bar" aria-label="3D room relic preview">
+      <canvas id="room-diorama-3d" width="320" height="140"></canvas>
+      <div class="diorama-meta">
+        <strong id="diorama-title">3D Relic Diorama — Foyer</strong>
+        <span id="diorama-sub">Sculpted GLB preview loading…</span>
+        <span id="relic-count" class="relic-count">Relics collected: 0 of 30</span>
+        <ul id="relic-list" class="relic-list" aria-label="Relics in this room"></ul>
+        <p id="relic-detail" class="relic-detail" aria-live="polite"></p>
+      </div>
+    </section>
     <article id="game" aria-label="Current room"></article>
   </main>
 
+  <script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.min.js"}}</script>
   <script type="module" src="./src/browserApp.mjs"></script>
 </body>
 </html>

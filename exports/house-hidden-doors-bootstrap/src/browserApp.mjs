@@ -1,6 +1,7 @@
 import { createHouseGraph, DOOR_STATES } from "./doorGraph.mjs";
 import { ACTIONS, createNewGame, reduceGameAction } from "./gameReducer.mjs";
-import { parseSave, serializeSave } from "./saveState.mjs";
+import { LOAD_OUTCOMES, readSaveWithBackup, serializeSave, writeSaveVerified } from "./saveState.mjs";
+import { describeRoute, newlyRevealedDoors, relicProgress, relicRoster, relicStatus } from "./investigationModel.mjs";
 import { roomContent } from "./roomContent.mjs";
 import {
   DEFAULT_DIAL_SEQUENCE,
@@ -8,6 +9,32 @@ import {
   normalizeSeed,
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
+import { assignDiscoveries } from "./discoveryPlacement.mjs";
+import { createRoomDiorama3D, describeGlbAssetState } from "./roomDiorama3d.mjs";
+import { createFoyerEnvironment, foyerViewBoxAnchors, foyerWorldAnchorForViewPoint, projectFoyerPoint, FOYER_PHYSICAL_OBJECTS } from "./foyerEnvironment3d.mjs";
+import { LANDSCAPE_ASPECT, PAN_LIMIT, PAN_STEP, PORTRAIT_OPENING_PAN, PORTRAIT_STAGE_ASPECT, cameraPanPerPixel, clampPan, investigationView, isPortraitAspect, viewBoxHeight } from "./investigationCamera.mjs";
+import { createFoyerGlbEnvironment } from "./foyerGlbEnvironment.mjs";
+
+const diorama3d =
+  typeof document !== "undefined"
+    ? createRoomDiorama3D(document.querySelector("#room-diorama-3d"), { onAssetState: () => updateDioramaCaption() })
+    : null;
+
+function updateDioramaCaption() {
+  const dioramaSub = typeof document !== "undefined" ? document.querySelector("#diorama-sub") : null;
+  if (!dioramaSub) return;
+  dioramaSub.textContent = diorama3d
+    ? describeGlbAssetState(diorama3d.getAssetState(state.currentRoom))
+    : "Sculpted GLB preview unavailable (WebGL not available in this context)";
+}
+
+const dioramaMotionPreference = typeof window !== "undefined"
+  ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+let dioramaFrame = null;
+
+function renderDiorama(timeSec = performance.now() * 0.001) {
+  diorama3d?.render(state.currentRoom, dioramaMotionPreference?.matches ? 0 : timeSec, arcade.lanternOn);
+}
 
 const graph = createHouseGraph();
 let state = createNewGame(graph);
@@ -41,17 +68,89 @@ function playTone(freq, dur = 0.14, type = "triangle", slide = 1.4) {
 }
 
 // Persistent arcade meta (stars, best times, bonus hidden objects found)
-function loadMeta() {
+// Arcade metadata persistence. Every outcome is reported; nothing is dropped silently.
+//   no stored record        -> fresh defaults, no notice
+//   valid stored record     -> loaded, no notice
+//   unreadable stored record -> preserved under a fresh quarantine key BEFORE anything
+//                              may replace it. If preservation cannot be verified, the
+//                              original is left in place and new saves are refused.
+//   storage unreadable      -> fresh defaults, persistent notice, saves refused
+// The quarantine prefix is collision-safe: keys are chosen by checking for a free slot,
+// existing quarantined records are never overwritten, and each write is read back.
+const metaQuarantinePrefix = metaKey + ":unreadable:";
+const freshMeta = () => ({ stars: {}, bestTimes: {}, highScore: 0 });
+function isValidMeta(m) {
+  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const isStars = (v) => Number.isInteger(v) && v >= 0 && v <= 3;
+  const isTime = (v) => Number.isFinite(v) && v >= 0;
+  if (!plain(m) || !plain(m.stars) || !plain(m.bestTimes)) return false;
+  if (!Object.values(m.stars).every(isStars)) return false;
+  if (!Object.values(m.bestTimes).every(isTime)) return false;
+  return m.highScore === undefined || (Number.isFinite(m.highScore) && m.highScore >= 0);
+}
+function quarantineRaw(raw) {
   try {
-    const raw = localStorage.getItem(metaKey);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return { stars: {}, bestTimes: {}, highScore: 0 };
+    let key = null;
+    for (let i = 1; i < 10000; i += 1) {
+      const candidate = metaQuarantinePrefix + i;
+      if (localStorage.getItem(candidate) === null) { key = candidate; break; }
+    }
+    if (key === null) return { ok: false, reason: "no free quarantine slot" };
+    localStorage.setItem(key, raw);
+    if (localStorage.getItem(key) !== raw) return { ok: false, reason: "verification read-back failed" };
+    return { ok: true, key };
+  } catch (error) {
+    const reason = error && error.name === "QuotaExceededError" ? "browser storage is full" : "browser storage is unavailable";
+    return { ok: false, reason };
+  }
+}
+let metaLoadProblem = null;   // persists for the session; only a reload re-evaluates it
+let metaSaveFailure = null;   // cleared by a later successful save of the same record
+let metaOriginalKept = false; // true while an unpreserved unreadable original occupies metaKey
+function renderMetaNotice() {
+  const el = document.querySelector("#meta-notice");
+  if (!el) return;
+  const text = [metaSaveFailure, metaLoadProblem].filter(Boolean).join(" ");
+  el.textContent = text;
+  el.hidden = text === "";
+}
+function loadMeta() {
+  let raw;
+  try {
+    raw = localStorage.getItem(metaKey);
+  } catch {
+    return { meta: freshMeta(), problem: "Arcade records could not be read because browser storage is unavailable. Progress will not be kept after this page closes." };
+  }
+  if (raw === null) return { meta: freshMeta(), problem: null };
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
+  if (isValidMeta(parsed)) return { meta: parsed, problem: null };
+  const quarantine = quarantineRaw(raw);
+  if (quarantine.ok) {
+    return { meta: freshMeta(), problem: `Saved arcade records were unreadable and were preserved as "${quarantine.key}". New progress is saved in their place.` };
+  }
+  metaOriginalKept = true;
+  return { meta: freshMeta(), problem: `Saved arcade records are unreadable and could not be preserved (${quarantine.reason}). The original record was left untouched, so new progress will not be saved until this is resolved.` };
 }
 function saveMeta(m) {
-  try { localStorage.setItem(metaKey, JSON.stringify(m)); } catch {}
+  if (metaOriginalKept) {
+    metaSaveFailure = "Progress was NOT saved because the unreadable original record could not be preserved. Free browser storage and reload to try again.";
+    renderMetaNotice();
+    return false;
+  }
+  try {
+    localStorage.setItem(metaKey, JSON.stringify(m));
+    metaSaveFailure = null;
+  } catch (error) {
+    const reason = error && error.name === "QuotaExceededError" ? "browser storage is full" : "browser storage is unavailable";
+    metaSaveFailure = `Progress was NOT saved because ${reason}. It will be lost when you leave this page.`;
+  }
+  renderMetaNotice();
+  return metaSaveFailure === null;
 }
 
+const initialMeta = loadMeta();
+metaLoadProblem = initialMeta.problem;
 let arcade = {
   timedMode: true,
   newGamePlus: false,
@@ -70,7 +169,7 @@ let arcade = {
   foundBonus: {}, // { roomId: [id, ...] }
   roomCleared: {}, // { roomId: true }
   timeExpired: false,
-  meta: loadMeta(),
+  meta: initialMeta.meta,
 };
 
 function currentModifier() {
@@ -87,6 +186,33 @@ function activeDialSequence() {
 }
 
 // Handcrafted Seek-and-Find Scene Layouts (1000x500 viewBox)
+/**
+ * New Game+ layout. Rooms without a surface-classed pool keep the legacy permutation.
+ * Classed pools (foyer) use surface-compatible assignment. When no complete compatible
+ * assignment exists, every item keeps its canonical home anchor, which is valid by construction.
+ */
+function surfaceAwareLayout(roomId, story, bonus, seed, enabled, pool) {
+  if (!enabled || !pool || !pool.some((a) => a.name)) {
+    return permuteRoomLayout(roomId, story, bonus, seed, enabled, pool);
+  }
+  const itemIds = [...Object.keys(story), ...bonus.map((b) => b.id)];
+  const result = assignDiscoveries({ seed, roomId, anchors: pool, itemIds });
+  if (!result.ok) {
+    return { storyPositions: { ...story }, bonusItems: bonus.map((b) => ({ ...b })), fallback: result.reason };
+  }
+  const at = (id) => pool.find((a) => a.name === result.assignment[id]);
+  const storyPositions = {};
+  for (const key of Object.keys(story)) {
+    const pt = at(key);
+    storyPositions[key] = { ...story[key], x: pt.x, y: pt.y };
+  }
+  const bonusItems = bonus.map((item) => {
+    const pt = at(item.id);
+    return { ...item, x: pt.x, y: pt.y };
+  });
+  return { storyPositions, bonusItems };
+}
+
 // Each room includes exact coordinates for its canonical roomContent hotspots PLUS 5 camouflaged bonus hidden objects!
 const ROOM_SCENES = {
   foyer: {
@@ -94,6 +220,8 @@ const ROOM_SCENES = {
     storyPositions: {
       "brass-key": { x: 158, y: 356, icon: "key", scale: 1.0 },
       "foyer-door-plaque": { x: 782, y: 176, icon: "plaque", scale: 1.0 },
+      // Wave 24 fix: this canonical clue had no authored position and fell back to the door centre.
+      "foyer-wall-seam": { x: 132, y: 174, icon: "plaque", scale: 1.0 },
     },
     bonusItems: [
       { id: "foyer-pocket-watch", label: "Pocket Watch", x: 312, y: 274, icon: "watch" },
@@ -136,6 +264,8 @@ const ROOM_SCENES = {
     storyPositions: {
       "library-bookcase-latch": { x: 175, y: 215, icon: "latch", scale: 1.0 },
       "library-marginalia": { x: 654, y: 312, icon: "scroll", scale: 1.0 },
+      // Wave 25 fix: canonical item had no authored position and fell back to the room centre.
+      "brass-eye-key": { x: 700, y: 404, icon: "key", scale: 1.0 },
     },
     bonusItems: [
       { id: "lib-quill", label: "Golden Quill", x: 472, y: 356, icon: "quill" },
@@ -357,15 +487,73 @@ function setStatus(message) {
   statusEl.textContent = message;
 }
 
+function foyerScene3DActive() {
+  const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
+  return !!env && env.isReady();
+}
+
+// ---- Investigation camera (foyer 3D only) ---------------------------------------------------
+// Landscape keeps the 2:1 stage and the authored camera. A portrait screen gets a 3:4 stage with the
+// portrait camera, which pans sideways (no stretch, no rotation). The illustrated 2D fallback never changes
+// shape: it is a painted illustration, and reshaping it would distort it.
+let sceneCamera = { room: null, pan: 0 };
+function foyerStageIsPortrait() {
+  return foyerScene3DActive() && globalThis.innerHeight > globalThis.innerWidth;
+}
+function currentStageAspect() {
+  return foyerStageIsPortrait() ? PORTRAIT_STAGE_ASPECT : LANDSCAPE_ASPECT;
+}
+// A room is seeded with the portrait opening pan the first time it is shown on a portrait stage. Seeding waits
+// for the portrait stage, so an early landscape or not-yet-loaded call cannot latch the room at pan 0.
+function ensureSceneCamera() {
+  if (sceneCamera.room !== state.currentRoom) sceneCamera = { room: state.currentRoom, pan: 0, seeded: false };
+  if (!sceneCamera.seeded && foyerStageIsPortrait()) {
+    sceneCamera = { ...sceneCamera, pan: PORTRAIT_OPENING_PAN, seeded: true };
+  }
+  return sceneCamera;
+}
+function currentFoyerView() {
+  return investigationView(currentStageAspect(), ensureSceneCamera().pan);
+}
+
 function getRoomObjects(room) {
-  const sceneCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
-  const layout = permuteRoomLayout(
+  const baseCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
+  let sceneCfg = baseCfg;
+  let pool = null;
+  if (foyerScene3DActive()) {
+    // Foyer hotspots sit on projected 3D anchors (see foyerEnvironment3d.mjs).
+    // NG+ permutes within the projected pool, so placements stay on visible surfaces.
+    const anchors = foyerViewBoxAnchors(currentFoyerView());
+    sceneCfg = {
+      ...baseCfg,
+      storyPositions: Object.fromEntries(
+        [...new Set([...Object.keys(baseCfg.storyPositions), ...room.hotspots.map((h) => h.id)])]
+          .map((k) => [k, { ...(baseCfg.storyPositions[k] || { icon: "plaque", scale: 1.0 }), ...(anchors.byHotspot[k] || {}) }]),
+      ),
+      bonusItems: (baseCfg.bonusItems || []).map((b) => ({ ...b, ...(anchors.byHotspot[b.id] || {}) })),
+    };
+    pool = anchors.pool;
+  }
+  // The wall seam is architecture: it is pinned and never takes part in NG+ permutation.
+  const pinnedStory = {};
+  let permutableStory = sceneCfg.storyPositions;
+  if (pool) {
+    const { "foyer-wall-seam": seamPos, ...rest } = sceneCfg.storyPositions;
+    permutableStory = rest;
+    if (seamPos) {
+      const seam = foyerViewBoxAnchors(currentFoyerView()).pinned["foyer-wall-seam"];
+      pinnedStory["foyer-wall-seam"] = { ...seamPos, x: seam.x, y: seam.y };
+    }
+  }
+  const layout0 = surfaceAwareLayout(
     state.currentRoom,
-    sceneCfg.storyPositions,
+    permutableStory,
     sceneCfg.bonusItems || [],
     state.seed ?? arcade.seed,
     Boolean(state.newGamePlus),
+    pool,
   );
+  const layout = { storyPositions: { ...layout0.storyPositions, ...pinnedStory }, bonusItems: layout0.bonusItems };
   const storyObjs = room.hotspots.map((h) => {
     const pos = layout.storyPositions[h.id] || { x: 500, y: 250, icon: "plaque", scale: 1 };
     const resolved = h.kind === "item"
@@ -453,6 +641,7 @@ function updateHud() {
 
   document.querySelector("#hud-score").textContent = arcade.score.toLocaleString();
   document.querySelector("#hud-combo").textContent = `x${arcade.combo}`;
+  updateProgress();
   const totalStars = Object.values(arcade.meta.stars || {}).reduce((a, b) => a + b, 0);
   document.querySelector("#hud-stars").textContent = `${totalStars} / ${ROOM_ORDER.length * 3}`;
   document.querySelector("#hint-count").textContent = String(arcade.hints);
@@ -460,6 +649,7 @@ function updateHud() {
   document.querySelector("#btn-hint").disabled = arcade.hints <= 0 || arcade.timeExpired;
   document.querySelector("#btn-freeze").disabled = arcade.freezes <= 0 || !arcade.timedMode || arcade.timeExpired;
   document.querySelector("#btn-lantern").classList.toggle("active", arcade.lanternOn);
+  updateBoosterNotes();
   const ngBtn = document.querySelector("#ngplus-toggle");
   if (ngBtn) {
     const isNg = Boolean(state.newGamePlus);
@@ -468,6 +658,108 @@ function updateHud() {
   }
   const chSel = document.querySelector("#challenge-select");
   if (chSel && chSel.value !== arcade.challengeId) chSel.value = arcade.challengeId;
+
+  const dioramaTitle = document.querySelector("#diorama-title");
+  if (dioramaTitle) {
+    dioramaTitle.textContent = `3D Relic Diorama — ${roomContent(state.currentRoom).title}`;
+  }
+  updateDioramaCaption();
+  renderDiorama();
+}
+
+// Booster state is derived only from real counters, modes, timers and toggles.
+function boosterStates(now = Date.now()) {
+  const hint = arcade.timeExpired ? "unavailable"
+    : arcade.hints <= 0 ? "exhausted"
+    : (arcade.hintUntil && arcade.hintUntil > now) ? "active"
+    : "available";
+  const freeze = (!arcade.timedMode || arcade.timeExpired) ? "unavailable"
+    : arcade.freezes <= 0 ? "exhausted"
+    : (arcade.frozenLeft > 0) ? "active"
+    : "available";
+  const lantern = arcade.lanternOn ? "active" : "available";
+  return { hint, freeze, lantern };
+}
+
+// Each booster explains its current state from real counters and modes, never from a fixed label.
+function updateBoosterNotes() {
+  const states = boosterStates();
+  for (const [id, key] of [["#btn-hint", "hint"], ["#btn-freeze", "freeze"], ["#btn-lantern", "lantern"]]) {
+    const el = document.querySelector(id);
+    if (el) el.dataset.state = states[key];
+  }
+  const hintNote = document.querySelector("#booster-hint-note");
+  if (hintNote) {
+    hintNote.textContent = arcade.timeExpired
+      ? "Unavailable: time is up"
+      : arcade.hints > 0
+        ? `${arcade.hints} left · reveals one unfound object for 5.5 s`
+        : "None left in this challenge";
+  }
+  const freezeNote = document.querySelector("#booster-freeze-note");
+  if (freezeNote) {
+    freezeNote.textContent = !arcade.timedMode
+      ? "Relaxed mode has no clock to freeze"
+      : arcade.timeExpired
+        ? "Unavailable: time is up"
+        : arcade.freezes > 0
+          ? `${arcade.freezes} left · +15 s and a frozen clock for 8 s`
+          : "None left in this challenge";
+  }
+  const lanternNote = document.querySelector("#booster-lantern-note");
+  if (lanternNote) {
+    lanternNote.textContent = arcade.lanternOn ? "On · relics in this room are lit" : "Off · relics use the normal light";
+  }
+  renderRelicPanel();
+}
+
+// Relics are the bonus collectibles from the room configuration. The denominator is the whole house roster.
+function renderRelicPanel() {
+  const roster = relicRoster(ROOM_SCENES, ROOM_ORDER);
+  const progress = relicProgress(roster, arcade.foundBonus);
+  const room = state.currentRoom;
+  const roomItems = roster.rooms[room] ?? [];
+  const roomProgress = progress.byRoom[room] ?? { collected: 0, total: roomItems.length };
+
+  const count = document.querySelector("#relic-count");
+  if (count) count.textContent = `Relics collected: ${progress.collected} of ${progress.total} across the house · this room ${roomProgress.collected} of ${roomProgress.total}`;
+
+  if (!roomItems.some((i) => i.id === arcade.selectedRelic)) arcade.selectedRelic = roomItems[0]?.id ?? null;
+  const list = document.querySelector("#relic-list");
+  // Rebuild only when the content changes, so keyboard focus survives ordinary HUD refreshes.
+  const signature = `${room}|${arcade.selectedRelic}|${roomItems.map((i) => `${i.id}:${(arcade.foundBonus[room] ?? []).includes(i.id) ? 1 : 0}`).join(",")}`;
+  if (list && arcade.relicSignature !== signature) {
+    arcade.relicSignature = signature;
+    list.replaceChildren();
+    for (const item of roomItems) {
+      const found = (arcade.foundBonus[room] ?? []).includes(item.id);
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `relic-chip relic-chip--${found ? "collected" : "open"}`;
+      b.dataset.relic = item.id;
+      b.setAttribute("aria-pressed", String(item.id === arcade.selectedRelic));
+      b.setAttribute("aria-label", `${item.label}: ${found ? "collected" : "not yet found"}`);
+      b.innerHTML = `<span class="relic-mark" aria-hidden="true">${found ? "✓" : "○"}</span><span class="relic-name"></span><span class="relic-status">${found ? "Collected" : "Not yet found"}</span>`;
+      b.querySelector(".relic-name").textContent = item.label;
+      b.addEventListener("click", () => {
+        arcade.selectedRelic = item.id;
+        renderRelicPanel();
+      });
+      li.append(b);
+      list.append(li);
+    }
+  }
+
+  const detail = document.querySelector("#relic-detail");
+  if (detail) {
+    const info = arcade.selectedRelic ? relicStatus(roster, arcade.foundBonus, arcade.selectedRelic) : null;
+    detail.textContent = info
+      ? info.collected
+        ? `${info.label}: collected in ${roomContent(info.room).title}.`
+        : `${info.label}: not yet found in ${roomContent(info.room).title}. Search the room to locate it.`
+      : "This room has no relics to inspect.";
+  }
 }
 
 function awardFind(obj, viewport, evt) {
@@ -490,6 +782,33 @@ function awardFind(obj, viewport, evt) {
   if (viewport && evt) {
     spawnPop(viewport, evt.clientX, evt.clientY, `+${pts} (x${arcade.combo})`, "good");
   }
+  pulseScore();
+  return pts;
+}
+
+// Investigation progress for the current room, counted from the room config and the live found state.
+function updateProgress() {
+  const text = document.querySelector("#progress-text");
+  const fill = document.querySelector("#progress-fill");
+  if (!text || !fill) return;
+  const cfg = ROOM_SCENES[state.currentRoom];
+  if (!cfg) { text.textContent = "Clues 0 / 0 · Objects 0 / 0"; fill.style.width = "0%"; return; }
+  const clueIds = Object.keys(cfg.storyPositions || {});
+  const clues = clueIds.filter((id) => state.discoveredSecrets.includes(id)).length;
+  const objects = (cfg.bonusItems || []).length;
+  const objectsFound = (arcade.foundBonus[state.currentRoom] || []).length;
+  text.textContent = `Clues ${clues} / ${clueIds.length} · Objects ${objectsFound} / ${objects}`;
+  const total = clueIds.length + objects;
+  fill.style.width = `${total ? Math.round(((clues + objectsFound) / total) * 100) : 0}%`;
+}
+
+// The HUD score visibly responds to each find (restarts the CSS pulse even on rapid finds).
+function pulseScore() {
+  const el = document.querySelector("#hud-score");
+  if (!el) return;
+  el.classList.remove("score-bump");
+  void el.offsetWidth;
+  el.classList.add("score-bump");
 }
 
 function checkRoomCompletion() {
@@ -513,10 +832,15 @@ function checkRoomCompletion() {
   }
 }
 
-function dispatch(action) {
+// Applies one or more reducer actions as a single transaction. Every action is applied
+// to a copy of the state; the live state changes only if all of them succeed. A rejection
+// anywhere leaves the game exactly as it was and returns false.
+function dispatchAll(actions) {
   try {
+    let next = state;
+    for (const action of actions) next = reduceGameAction(next, graph, action);
     const prevRoom = state.currentRoom;
-    state = reduceGameAction(state, graph, action);
+    state = next;
     if (state.currentRoom !== prevRoom) {
       // Fresh stage timer when entering a new room!
       arcade.timeLeft = activeStageSeconds();
@@ -526,9 +850,14 @@ function dispatch(action) {
       arcade.combo = 1;
     }
     render();
+    return true;
   } catch (error) {
     setStatus(error instanceof Error ? error.message : String(error));
+    return false;
   }
+}
+function dispatch(action) {
+  return dispatchAll([action]);
 }
 
 function activateObject(obj, viewport, evt) {
@@ -543,25 +872,394 @@ function activateObject(obj, viewport, evt) {
 
   if (obj.isStory) {
     const h = obj.hotspot;
-    if (h.kind === "item") {
-      dispatch({ type: ACTIONS.PICK_UP_ITEM, itemId: h.id });
-    } else {
-      dispatch({ type: ACTIONS.DISCOVER_SECRET, secretId: h.id });
-      if (h.revealsDoor) {
-        dispatch({ type: ACTIONS.REVEAL_DOOR, doorId: h.revealsDoor });
-      }
+    const actions = h.kind === "item"
+      ? [{ type: ACTIONS.PICK_UP_ITEM, itemId: h.id }]
+      : [
+          { type: ACTIONS.DISCOVER_SECRET, secretId: h.id },
+          ...(h.revealsDoor ? [{ type: ACTIONS.REVEAL_DOOR, doorId: h.revealsDoor }] : []),
+        ];
+    if (!dispatchAll(actions)) {
+      // Rejected as one transaction: the reducer's reason stays on screen, nothing changes.
+      arcade.hintTargetId = null;
+      updateHud();
+      return;
     }
-    awardFind(obj, viewport, evt);
-    setStatus(`Found key clue: ${obj.label}!`);
+    const pts = awardFind(obj, viewport, evt);
+    // The journal flashes the newest clue once; the marker clears so later re-renders do not replay it.
+    arcade.lastFoundClue = obj.id;
+    setTimeout(() => { arcade.lastFoundClue = null; }, 1700);
+    setStatus(`Found key clue: ${obj.label}! +${pts} points. Added to your Clue Journal.`);
   } else {
     arcade.foundBonus[state.currentRoom] = [...(arcade.foundBonus[state.currentRoom] || []), obj.id];
-    awardFind(obj, viewport, evt);
-    setStatus(`Spotted hidden object: ${obj.label}!`);
+    const pts = awardFind(obj, viewport, evt);
+    setStatus(`Spotted hidden object: ${obj.label}! +${pts} points.`);
     render();
   }
   arcade.hintTargetId = null;
   checkRoomCompletion();
   updateHud();
+}
+
+// One shared foyer WebGL context per mounted environment. Modes (URL ?foyer=):
+//   procedural (default) - the procedural WebGL foyer. It is the release baseline: the GLB scene still
+//                          lacks the console, chandelier, portraits, coat rack and rug.
+//   glb           - opt-in Blender GLB architecture via Three.js; falls back to procedural if it fails
+//   svg           - no 3D; the SVG painted backdrop only
+let foyerCanvas = null;
+let foyerEnv = undefined;
+let foyerEnvStatus = "not-started";
+let foyerRendererMode = "none"; // "three-glb" | "procedural" | "svg"
+let foyerFailureReason = "";
+let glbEnvRef = null;
+const foyerRequestedMode = (() => {
+  try { return new URLSearchParams(globalThis.location?.search || "").get("foyer") || "procedural"; } catch { return "procedural"; }
+})();
+function mountFoyerCanvas() {
+  const c = document.createElement("canvas");
+  c.className = "foyer-env-canvas";
+  c.setAttribute("aria-hidden", "true");
+  return c;
+}
+function startFoyerProcedural(reason) {
+  try { glbEnvRef?.dispose?.(); } catch { /* disposal must not block the fallback */ }
+  glbEnvRef = null;
+  foyerCanvas = mountFoyerCanvas();
+  const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  foyerEnv = createFoyerEnvironment(foyerCanvas, {
+    reducedMotion,
+    onStatus: (s) => { foyerEnvStatus = s; },
+  });
+  if (foyerEnv) {
+    foyerRendererMode = "procedural";
+  } else {
+    foyerRendererMode = "svg";
+    foyerEnvStatus = "unavailable";
+  }
+  foyerFailureReason = reason || "";
+  return foyerEnv;
+}
+function scheduleFoyerRerender() {
+  setTimeout(() => { try { render(); } catch (err) { console.error("foyer re-render failed", err); } }, 0);
+}
+function onFoyerGlbStatus(s) {
+  foyerEnvStatus = s;
+  if (s.startsWith("failed:")) {
+    const reason = s.slice("failed:".length);
+    startFoyerProcedural(`Blender GLB not loaded: ${reason}`);
+    scheduleFoyerRerender();
+  } else if (s === "loaded" || s === "context-lost" || s === "restored") {
+    scheduleFoyerRerender();
+  }
+}
+function getFoyerEnvironment() {
+  if (foyerEnv !== undefined) return foyerEnv;
+  if (typeof document === "undefined") { foyerEnv = null; return null; }
+  if (foyerRequestedMode === "svg") {
+    foyerEnv = null;
+    foyerRendererMode = "svg";
+    foyerEnvStatus = "disabled-by-url";
+    return null;
+  }
+  if (foyerRequestedMode !== "glb") return startFoyerProcedural("release baseline");
+  foyerCanvas = mountFoyerCanvas();
+  foyerEnv = null; // placeholder: a synchronous failure below must not be overwritten
+  const glb = createFoyerGlbEnvironment(foyerCanvas, { onStatus: onFoyerGlbStatus });
+  if (foyerEnv === null) {
+    glbEnvRef = glb;
+    foyerEnv = glb;
+    foyerRendererMode = "three-glb";
+  } else {
+    glb.dispose();
+  }
+  return foyerEnv;
+}
+
+// ---- Mobile investigation zoom ------------------------------------------------------------
+// The scene (3D canvas, SVG hotspots, lantern mask) lives in one transformed layer. Hotspots stay in the
+// same coordinate system as the model because the browser maps pointer hits through CSS transforms.
+const SCENE_ZOOM_MIN = 1;
+const SCENE_ZOOM_MAX = 3;
+const HIT_TARGET_CSS_PX = 22;   // comfortable touch radius on coarse pointers (44 CSS px diameter)
+let sceneZoom = { room: null, scale: 1, x: 0, y: 0 };
+let sceneHitObserver = null;
+
+function clampSceneZoom(viewport) {
+  const W = viewport.clientWidth || 1000;
+  const H = viewport.clientHeight || 500;
+  sceneZoom.scale = Math.min(SCENE_ZOOM_MAX, Math.max(SCENE_ZOOM_MIN, sceneZoom.scale));
+  sceneZoom.x = Math.min(0, Math.max(W - W * sceneZoom.scale, sceneZoom.x));
+  sceneZoom.y = Math.min(0, Math.max(H - H * sceneZoom.scale, sceneZoom.y));
+}
+
+// Hit radius in viewBox units. Coarse pointers get a 44 CSS px target, capped so no two regions overlap.
+function fitHitRegions(viewport) {
+  const hits = viewport._hits;
+  if (!hits || !hits.length) return;
+  const W = viewport.clientWidth;
+  if (!W) return;
+  const cssPerUnit = (W * sceneZoom.scale) / 1000;
+  const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  let r = coarse ? HIT_TARGET_CSS_PX / cssPerUnit : 24;
+  let minD = Infinity;
+  for (let i = 0; i < hits.length; i += 1) {
+    for (let j = i + 1; j < hits.length; j += 1) {
+      minD = Math.min(minD, Math.hypot(hits[i].x - hits[j].x, hits[i].y - hits[j].y));
+    }
+  }
+  if (Number.isFinite(minD)) r = Math.min(r, minD * 0.5);
+  for (const h of hits) h.circle.setAttribute("r", (r / h.scale).toFixed(2));
+  viewport.dataset.hitRadius = r.toFixed(2);
+}
+
+function applySceneZoom(viewport, layer) {
+  clampSceneZoom(viewport);
+  layer.style.transform = `translate(${sceneZoom.x}px, ${sceneZoom.y}px) scale(${sceneZoom.scale})`;
+  viewport.classList.toggle("zoomed", sceneZoom.scale > 1.001);
+  viewport.dataset.zoom = sceneZoom.scale.toFixed(2);
+  const [zin, zout, zreset] = viewport.querySelectorAll(".scene-zoom-controls button");
+  if (zin) zin.disabled = sceneZoom.scale >= SCENE_ZOOM_MAX - 1e-6;
+  if (zout) zout.disabled = sceneZoom.scale <= SCENE_ZOOM_MIN + 1e-6;
+  if (zreset) zreset.disabled = sceneZoom.scale <= SCENE_ZOOM_MIN + 1e-6;
+  fitHitRegions(viewport);
+}
+
+// Zoom about a point in viewport pixels, keeping that point fixed on screen.
+function zoomSceneAt(viewport, layer, px, py, nextScale) {
+  const prev = sceneZoom.scale;
+  const next = Math.min(SCENE_ZOOM_MAX, Math.max(SCENE_ZOOM_MIN, nextScale));
+  const k = next / prev;
+  sceneZoom.x = px - (px - sceneZoom.x) * k;
+  sceneZoom.y = py - (py - sceneZoom.y) * k;
+  sceneZoom.scale = next;
+  applySceneZoom(viewport, layer);
+}
+
+// Expanded investigation: the scene fills the screen with the page chrome hidden. The scene keeps its
+// 2:1 art, so its size is limited by the narrower of the screen width and twice its height.
+// Native fullscreen is not requested; this is a layout mode inside the page.
+function isSceneExpanded() {
+  return document.body.classList.contains("scene-expanded");
+}
+
+function setSceneExpanded(on, origin) {
+  const stage = document.querySelector(".scene-stage");
+  if (!stage) return;
+  document.body.classList.toggle("scene-expanded", on);
+  stage.classList.toggle("is-expanded", on);
+  const expandBtn = stage.querySelector("[data-zoom='expand']");
+  if (expandBtn) {
+    expandBtn.setAttribute("aria-pressed", String(on));
+    expandBtn.textContent = on ? "Collapse" : "Expand";
+  }
+  let exit = stage.querySelector(".scene-exit");
+  if (on && !exit) {
+    exit = document.createElement("button");
+    exit.type = "button";
+    exit.className = "scene-exit";
+    exit.textContent = "Exit expanded view";
+    exit.addEventListener("click", () => setSceneExpanded(false));
+    stage.prepend(exit);
+  } else if (!on && exit) {
+    exit.remove();
+  }
+  requestAnimationFrame(() => {
+    const viewport = stage.querySelector(".scene-viewport");
+    const layer = viewport?.querySelector(".scene-zoom-layer");
+    if (viewport && layer) applySceneZoom(viewport, layer);
+    if (on) stage.querySelector(".scene-exit")?.focus();
+    else (stage.querySelector("[data-zoom='expand']") ?? origin)?.focus();
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && isSceneExpanded()) setSceneExpanded(false);
+});
+window.addEventListener("resize", () => {
+  const viewport = document.querySelector(".scene-viewport");
+  const layer = viewport?.querySelector(".scene-zoom-layer");
+  if (viewport && Number(viewport.dataset.stageAspect) !== currentStageAspect()) { render(); return; }
+  if (viewport && layer) applySceneZoom(viewport, layer);
+});
+
+// Moves the investigation camera and re-projects every hotspot and model in place, so a drag keeps its pointer.
+function setScenePan(viewport, pan) {
+  sceneCamera = { room: state.currentRoom, pan: clampPan(viewport._cam.aspect, pan), seeded: true };
+  return repositionScene(viewport);
+}
+
+function repositionScene(viewport) {
+  const prev = viewport._cam;
+  const view = currentFoyerView();
+  const moves = [];
+  for (const node of viewport._sceneNodes || []) {
+    const anchor = foyerWorldAnchorForViewPoint(node.obj.x, node.obj.y, prev);
+    if (!anchor) return false;   // a hotspot without a known anchor: the caller re-renders the whole scene
+    moves.push({ node, anchor });
+  }
+  for (const { node, anchor } of moves) {
+    const q = projectFoyerPoint(anchor, view.aspect, view.pan);
+    node.obj.x = q.x;
+    node.obj.y = q.y;
+    node.g.setAttribute("transform", `translate(${q.x}, ${q.y}) scale(${node.obj.scale})`);
+    const hit = viewport._hits.find((h) => h.circle === node.g.querySelector(".hit-region"));
+    if (hit) { hit.x = q.x; hit.y = q.y; }
+  }
+  viewport._cam = { aspect: view.aspect, pan: view.pan };
+  viewport.dataset.cameraPan = String(view.pan);
+  getFoyerEnvironment()?.setPan?.(view.pan);
+  fitHitRegions(viewport);
+  return true;
+}
+
+function attachCameraPan(stage, viewport) {
+  const id = "scene-camera-pan";
+  const wrap = document.createElement("div");
+  wrap.className = "scene-camera-pan";
+  wrap.innerHTML = `
+    <label for="${id}">Foyer camera</label>
+    <input id="${id}" type="range" min="${-PAN_LIMIT}" max="${PAN_LIMIT}" step="${PAN_STEP}" value="${viewport._cam.pan}" aria-describedby="${id}-note" />
+    <span id="${id}-note" class="scene-camera-note">Slide, or drag the scene, to bring the far side of the foyer into view. Every hidden object can be reached this way.</span>
+  `;
+  const input = wrap.querySelector("input");
+  input.addEventListener("input", () => setScenePan(viewport, Number(input.value)));
+  input.addEventListener("change", () => {
+    render();
+    document.getElementById(id)?.focus();
+  });
+  stage.append(wrap);
+}
+
+function attachSceneZoom(viewport, layer) {
+  if (sceneZoom.room !== state.currentRoom) sceneZoom = { room: state.currentRoom, scale: 1, x: 0, y: 0 };
+  ensureSceneCamera();
+  const controls = document.createElement("div");
+  controls.className = "scene-zoom-controls";
+  controls.innerHTML = `
+    <button type="button" data-zoom="in" aria-label="Zoom in on the scene">+</button>
+    <button type="button" data-zoom="out" aria-label="Zoom out of the scene">&minus;</button>
+    <button type="button" data-zoom="reset" aria-label="Reset scene zoom">Fit</button>
+    <button type="button" data-zoom="expand" aria-pressed="false" aria-label="Expand the investigation view">Expand</button>
+  `;
+  const centre = () => ({ px: viewport.clientWidth / 2, py: viewport.clientHeight / 2 });
+  controls.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-zoom]");
+    if (!b) return;
+    e.stopPropagation();
+    const c = centre();
+    if (b.dataset.zoom === "in") zoomSceneAt(viewport, layer, c.px, c.py, sceneZoom.scale * 1.5);
+    if (b.dataset.zoom === "out") zoomSceneAt(viewport, layer, c.px, c.py, sceneZoom.scale / 1.5);
+    if (b.dataset.zoom === "reset") { sceneZoom.scale = 1; sceneZoom.x = 0; sceneZoom.y = 0; applySceneZoom(viewport, layer); }
+    if (b.dataset.zoom === "expand") setSceneExpanded(!isSceneExpanded(), b);
+  });
+  viewport.append(controls);
+
+  // Pointer gestures: two pointers pinch-zoom about their midpoint; one pointer pans when zoomed.
+  // A gesture that moves more than 8 px suppresses the click that would otherwise follow it.
+  const pointers = new Map();
+  let pinchStart = null;
+  let panStart = null;
+  let camStart = null;
+  let suppressClickUntil = 0;
+  const local = (e) => { const r = viewport.getBoundingClientRect(); return { px: e.clientX - r.left, py: e.clientY - r.top }; };
+  const fromControls = (e) => Boolean(e.target && e.target.closest && e.target.closest(".scene-zoom-controls"));
+  viewport.addEventListener("pointerdown", (e) => {
+    if (fromControls(e)) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pointers.set(e.pointerId, local(e));
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchStart = { d: Math.hypot(a.px - b.px, a.py - b.py) || 1, scale: sceneZoom.scale };
+      panStart = null;
+    } else if (pointers.size === 1 && sceneZoom.scale > 1.001) {
+      panStart = { ...local(e), x: sceneZoom.x, y: sceneZoom.y, moved: 0 };
+    } else if (pointers.size === 1 && isPortraitAspect(viewport._cam?.aspect)) {
+      camStart = { ...local(e), pan: viewport._cam.pan, moved: 0 };
+    }
+  });
+  viewport.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, local(e));
+    if (pointers.size === 2 && pinchStart) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.px - b.px, a.py - b.py) || 1;
+      const mid = { px: (a.px + b.px) / 2, py: (a.py + b.py) / 2 };
+      suppressClickUntil = Date.now() + 400;
+      zoomSceneAt(viewport, layer, mid.px, mid.py, pinchStart.scale * (d / pinchStart.d));
+    } else if (pointers.size === 1 && camStart) {
+      const p = pointers.get(e.pointerId);
+      const dx = p.px - camStart.px;
+      camStart.moved = Math.max(camStart.moved, Math.hypot(dx, p.py - camStart.py));
+      if (camStart.moved > 8) {
+        suppressClickUntil = Date.now() + 400;
+        // The scene follows the finger: drag right moves the view left. A mirrored scene reverses that.
+        const sign = viewport.classList.contains("mirror-mist") ? 1 : -1;
+        setScenePan(viewport, camStart.pan + sign * dx * cameraPanPerPixel(viewport._cam.aspect, viewport.clientWidth));
+      }
+    } else if (pointers.size === 1 && panStart) {
+      const p = pointers.get(e.pointerId);
+      const dx = p.px - panStart.px;
+      const dy = p.py - panStart.py;
+      panStart.moved = Math.max(panStart.moved, Math.hypot(dx, dy));
+      if (panStart.moved > 8) {
+        suppressClickUntil = Date.now() + 400;
+        sceneZoom.x = panStart.x + dx;
+        sceneZoom.y = panStart.y + dy;
+        applySceneZoom(viewport, layer);
+      }
+    }
+  });
+  const release = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchStart = null;
+    if (pointers.size === 0) panStart = null;
+    if (pointers.size === 0 && camStart) {
+      const movedCamera = camStart.moved > 8;
+      camStart = null;
+      // Re-render once the drag ends, so the DOM, hit regions and labels are rebuilt from the final view.
+      if (movedCamera) render();
+    }
+  };
+  viewport.addEventListener("pointerup", release);
+  viewport.addEventListener("pointercancel", release);
+  // Swallow the click that ends a pan or pinch, so no hotspot is selected by accident.
+  // The zoom controls are never suppressed: a Fit tap right after a pinch must still work.
+  viewport.addEventListener("click", (e) => {
+    if (fromControls(e)) return;
+    if (Date.now() < suppressClickUntil) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  // Double-tap toggles a 2x zoom at the tap point (keyboard users have the buttons).
+  // A tap is one finger, down and up within 300 ms, moving less than 10 px, with no second finger
+  // during the contact. Lifting the fingers after a pinch or pan is never a tap.
+  let lastTap = 0;
+  let tapDown = null;
+  let multiTouch = false;
+  viewport.addEventListener("pointerdown", (e) => {
+    if (fromControls(e) || e.pointerType !== "touch") return;
+    if (pointers.size >= 2) multiTouch = true;
+    if (pointers.size === 1) { multiTouch = false; tapDown = { ...local(e), t: Date.now() }; }
+  });
+  viewport.addEventListener("pointerup", (e) => {
+    if (fromControls(e) || e.pointerType !== "touch") return;
+    const down = tapDown;
+    tapDown = null;
+    // The release handler above has already removed this pointer, so any remaining one is another finger.
+    if (!down || multiTouch || pointers.size > 0) { lastTap = 0; return; }
+    const p = local(e);
+    const clean = Date.now() - down.t < 300 && Math.hypot(p.px - down.px, p.py - down.py) < 10;
+    if (!clean) { lastTap = 0; return; }
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      zoomSceneAt(viewport, layer, p.px, p.py, sceneZoom.scale > 1.001 ? 1 : 2);
+      lastTap = 0;
+    } else lastTap = now;
+  });
+
+  applySceneZoom(viewport, layer);
+  if (typeof ResizeObserver === "function") {
+    if (sceneHitObserver) sceneHitObserver.disconnect();
+    sceneHitObserver = new ResizeObserver(() => applySceneZoom(viewport, layer));
+    sceneHitObserver.observe(viewport);
+  }
 }
 
 function renderSceneStage(room) {
@@ -581,18 +1279,75 @@ function renderSceneStage(room) {
     <span>Found: <b style="color:#34D399">${foundCount}/${objs.length}</b>${best ? ` &bull; Best: ${best}s` : ""}</span>
   `;
   stage.append(bar);
+  const envTag = document.createElement("span");
+  envTag.className = "env-tag";
+  bar.append(envTag);
 
   const mod = currentModifier();
   const viewport = document.createElement("div");
   viewport.className = `scene-viewport${mod.mirrorMist ? " mirror-mist" : ""}`;
+  const layer = document.createElement("div");
+  layer.className = "scene-zoom-layer";
+  viewport._hits = [];
+  viewport._sceneNodes = [];
+  const view = currentFoyerView();
+  viewport.style.aspectRatio = String(view.aspect);
+  viewport.style.setProperty("--scene-aspect", String(view.aspect));
+  viewport.dataset.stageAspect = String(view.aspect);
+  viewport.dataset.camera = isPortraitAspect(view.aspect) ? "portrait-pan" : "landscape";
+  viewport.dataset.cameraPan = String(view.pan);
+  viewport._cam = { aspect: view.aspect, pan: view.pan };
 
   const pal = sceneCfg.palette;
+  // Foyer uses the 3D environment behind the SVG layer when WebGL is available.
+  // The SVG keeps the hotspots; the painted backdrop is dropped only in that case.
+  const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
+  const use3DFoyer = !!env && env.isReady();
+  if (use3DFoyer) {
+    foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
+    layer.append(foyerCanvas);
+    // Each physical object moves with its interaction region (same anchor point).
+    const placements = {};
+    for (const o of objs) {
+      if (!FOYER_PHYSICAL_OBJECTS.includes(o.id)) continue;
+      const anchor = foyerWorldAnchorForViewPoint(o.x, o.y, view);
+      if (anchor) placements[o.id] = anchor;
+    }
+    env.setPlacements(placements);
+    env.setPan(view.pan);
+    viewport.dataset.objectPlacements = JSON.stringify(placements);
+    env.setFound(objs.filter((o) => o.found && FOYER_PHYSICAL_OBJECTS.includes(o.id)).map((o) => o.id));
+    env.setLantern(arcade.lanternOn);
+    env.render();
+  }
+  const glbLoading = state.currentRoom === "foyer" && foyerRendererMode === "three-glb" && !use3DFoyer && !foyerFailureReason;
+  viewport.dataset.envRenderer = !use3DFoyer
+    ? "svg-backdrop"
+    : foyerRendererMode === "three-glb" ? "three-glb-foyer" : "webgl-foyer-procedural";
+  viewport.dataset.envStatus = state.currentRoom === "foyer" ? foyerEnvStatus : "not-applicable";
+  if (foyerFailureReason) viewport.dataset.envFailure = foyerFailureReason;
+  if (use3DFoyer && foyerRendererMode === "three-glb" && typeof env.stats === "function") {
+    viewport.dataset.glbStats = JSON.stringify(env.stats());
+  }
+  envTag.textContent = state.currentRoom !== "foyer"
+    ? ""
+    : use3DFoyer && foyerRendererMode === "three-glb"
+      ? "Environment: Blender GLB foyer (Three.js WebGL)"
+      : use3DFoyer
+        ? foyerRequestedMode === "procedural"
+          ? "Environment: procedural 3D foyer (release baseline)"
+          : `Environment: PROCEDURAL FALLBACK (${foyerFailureReason})`
+        : glbLoading
+          ? "Environment: loading Blender GLB foyer..."
+          : foyerRendererMode === "svg" && foyerEnvStatus === "disabled-by-url"
+            ? "Environment: 2D painted backdrop (svg mode)"
+            : `Environment: 2D painted backdrop${foyerEnvStatus === "unavailable" ? " (WebGL unavailable)" : ` (${foyerEnvStatus})`}`;
   const showHint = arcade.hintTargetId && Date.now() < arcade.hintUntil;
   const hintObj = showHint ? objs.find((o) => o.id === arcade.hintTargetId && !o.found) : null;
 
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", "0 0 1000 500");
+  svg.setAttribute("viewBox", `0 0 1000 ${viewBoxHeight(view.aspect)}`);
   svg.setAttribute("class", `scene-svg${mod.mirrorMist ? " mirror-mist" : ""}`);
   svg.setAttribute("aria-label", `${room.title} seek and find scene`);
   svg.innerHTML = `
@@ -606,21 +1361,26 @@ function renderSceneStage(room) {
         <stop offset="100%" stop-color="${pal.glow}" stop-opacity="0"/>
       </radialGradient>
     </defs>
-    ${sceneCfg.backdrop()}
+    ${use3DFoyer ? "" : sceneCfg.backdrop()}
   `;
 
+  // In the Blender GLB foyer the physical objects are real models, so their floating glyphs are not drawn.
+  // The accessible region (role, label, focus ring, title) stays, at the same anchor as the model.
+  const modelsReplaceGlyphs = use3DFoyer && foyerRendererMode === "three-glb";
   // Render clickable hidden objects right inside the SVG artwork
   for (const obj of objs) {
+    const modelled = modelsReplaceGlyphs && FOYER_PHYSICAL_OBJECTS.includes(obj.id);
     const g = document.createElementNS(svgNS, "g");
     g.setAttribute("transform", `translate(${obj.x}, ${obj.y}) scale(${obj.scale})`);
-    g.setAttribute("class", `hidden-obj${obj.found ? " found-obj" : ""}${obj.locked ? " locked-obj" : ""}`);
+    g.setAttribute("class", `hidden-obj${obj.found ? " found-obj" : ""}${obj.locked ? " locked-obj" : ""}${modelled ? " modelled-obj" : ""}`);
     g.dataset.hotspot = obj.id;
     g.setAttribute("role", "button");
     g.setAttribute("tabindex", obj.found ? "-1" : "0");
     g.setAttribute("aria-label", obj.label);
     g.innerHTML = `
-      <circle cx="0" cy="0" r="24" fill="transparent" />
-      ${drawObjectGlyph(obj.icon, obj.isStory)}
+      <circle class="hit-region" cx="0" cy="0" r="24" fill="transparent" />
+      ${modelled ? "" : `<g class="glyph">${drawObjectGlyph(obj.icon, obj.isStory)}</g>`}
+      <g class="found-mark" aria-hidden="true"><circle cx="0" cy="-30" r="7" /><path d="M-3.2 -30 L-0.8 -27.6 L3.4 -32.2" /></g>
       <title>${obj.locked ? obj.lockReason : obj.label}</title>
     `;
     g.addEventListener("click", (evt) => {
@@ -637,6 +1397,8 @@ function renderSceneStage(room) {
       activateObject(obj, viewport, { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
     });
     svg.append(g);
+    viewport._sceneNodes.push({ g, obj });
+    viewport._hits.push({ circle: g.querySelector(".hit-region"), x: obj.x, y: obj.y, scale: obj.scale || 1 });
   }
 
   if (hintObj) {
@@ -662,17 +1424,19 @@ function renderSceneStage(room) {
     updateHud();
   });
 
-  viewport.append(svg);
+  layer.append(svg);
+  viewport.append(layer);
 
   // Interactive cursor lantern mask
   const lantern = document.createElement("div");
   lantern.className = `lantern-mask${arcade.lanternOn ? " on" : ""}`;
   viewport.addEventListener("mousemove", (e) => {
-    const rect = viewport.getBoundingClientRect();
-    lantern.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    lantern.style.setProperty("--my", `${e.clientY - rect.top}px`);
+    const rect = layer.getBoundingClientRect();
+    const k = sceneZoom.scale || 1;
+    lantern.style.setProperty("--mx", `${(e.clientX - rect.left) / k}px`);
+    lantern.style.setProperty("--my", `${(e.clientY - rect.top) / k}px`);
   });
-  viewport.append(lantern);
+  layer.append(lantern);
 
   // Time Expired / Retry Overlay
   const overlay = document.createElement("div");
@@ -693,7 +1457,9 @@ function renderSceneStage(room) {
   overlay.append(retryBtn);
   viewport.append(overlay);
 
+  attachSceneZoom(viewport, layer);
   stage.append(viewport);
+  if (isPortraitAspect(view.aspect)) attachCameraPan(stage, viewport);
 
   // Bottom Target Checklist Tray (June's Journey / Criminal Case style)
   const tray = document.createElement("div");
@@ -706,6 +1472,18 @@ function renderSceneStage(room) {
     tray.append(chip);
   }
   stage.append(tray);
+  // A rebuilt stage keeps the expanded state the player chose.
+  if (isSceneExpanded()) {
+    stage.classList.add("is-expanded");
+    const expandBtn = stage.querySelector("[data-zoom='expand']");
+    if (expandBtn) { expandBtn.setAttribute("aria-pressed", "true"); expandBtn.textContent = "Collapse"; }
+    const exit = document.createElement("button");
+    exit.type = "button";
+    exit.className = "scene-exit";
+    exit.textContent = "Exit expanded view";
+    exit.addEventListener("click", () => setSceneExpanded(false));
+    stage.prepend(exit);
+  }
   return stage;
 }
 
@@ -759,10 +1537,45 @@ function renderWorkshopDial() {
   return panel;
 }
 
+// Newly revealed doors are those that changed state since the last change in door states, not every render.
+function currentNewlyRevealed() {
+  const live = Object.fromEntries(Object.entries(state.doorStates));
+  const key = JSON.stringify(live);
+  if (arcade.routeKey !== key) {
+    arcade.newlyRevealed = newlyRevealedDoors(arcade.routeLive, live);
+    arcade.routeLive = live;
+    arcade.routeKey = key;
+  }
+  return arcade.newlyRevealed ?? new Set();
+}
+
+function renderRouteStrip() {
+  const strip = document.createElement("ol");
+  strip.className = "route-strip";
+  strip.setAttribute("aria-label", "House route");
+  const steps = describeRoute({ currentRoom: state.currentRoom, doorStates: state.doorStates, newlyRevealed: currentNewlyRevealed() }, graph, ROOM_ORDER);
+  for (const step of steps) {
+    const li = document.createElement("li");
+    li.className = `route-step route-step--${step.state}${step.newlyRevealed ? " route-step--new" : ""}`;
+    li.dataset.room = step.room;
+    li.dataset.state = step.state;
+    if (step.state === "current") li.setAttribute("aria-current", "step");
+    const name = document.createElement("strong");
+    name.textContent = roomContent(step.room).title;
+    const note = document.createElement("span");
+    note.className = "route-note";
+    note.textContent = step.newlyRevealed ? `${step.label} · newly revealed` : step.label;
+    li.append(name, note);
+    strip.append(li);
+  }
+  return strip;
+}
+
 function renderDoors() {
   const box = document.createElement("section");
-  box.className = "panel-box";
-  box.innerHTML = "<h3>Connected Doors &amp; Hidden Passages</h3>";
+  box.className = "panel-box route-panel";
+  box.innerHTML = "<h3>Investigation Route</h3>";
+  box.append(renderRouteStrip());
   const grid = document.createElement("div");
   grid.className = "door-grid";
 
@@ -770,7 +1583,7 @@ function renderDoors() {
   for (const door of doors) {
     const doorState = state.doorStates[door.id];
     const card = document.createElement("article");
-    card.className = `door-card door-card--${doorState}`;
+    card.className = `door-card door-card--${doorState}${currentNewlyRevealed().has(door.id) ? " door-card--new" : ""}`;
     card.dataset.door = door.id;
     card.innerHTML = `<strong>${door.id.replaceAll("-", " ")}</strong><span class="door-state">${doorState}</span>`;
 
@@ -839,7 +1652,7 @@ function render() {
   const rightCol = document.createElement("div");
   const inv = document.createElement("section");
   inv.className = "panel-box";
-  inv.innerHTML = `<h3>Evidence &amp; Keys Satchel</h3>`;
+  inv.innerHTML = `<h3>Evidence &amp; Keys Satchel (${state.inventory.length})</h3>`;
   const tags = document.createElement("div");
   tags.className = "inv-tags";
   if (state.inventory.length) {
@@ -866,12 +1679,44 @@ function render() {
     for (const s of state.discoveredSecrets) {
       const li = document.createElement("li");
       li.textContent = s.replaceAll("-", " ");
+      if (s === arcade.lastFoundClue) li.className = "just-added";
       ol.append(li);
     }
     journal.append(ol);
   }
 
-  rightCol.append(inv, journal);
+  // Discovery checklist for this room: every clue and bonus object, found or not, from live state.
+  const checklist = document.createElement("section");
+  checklist.className = "panel-box checklist-box";
+  checklist.dataset.testid = "discovery-checklist";
+  const cfg = ROOM_SCENES[state.currentRoom];
+  const labelOf = (id) => {
+    const story = cfg?.storyPositions?.[id]?.label;
+    const bonus = (cfg?.bonusItems || []).find((b) => b.id === id)?.label;
+    return story || bonus || id.replace(/^foyer-/, "").replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+  const clueIds = Object.keys(cfg?.storyPositions || {});
+  const bonusIds = (cfg?.bonusItems || []).map((b) => b.id);
+  const foundBonusHere = arcade.foundBonus[state.currentRoom] || [];
+  const doneCount = clueIds.filter((id) => state.discoveredSecrets.includes(id)).length + bonusIds.filter((id) => foundBonusHere.includes(id)).length;
+  checklist.innerHTML = `<h3>Discovery Checklist (${doneCount} / ${clueIds.length + bonusIds.length})</h3>`;
+  const list = document.createElement("ul");
+  list.className = "checklist";
+  const row = (id, found, kind) => {
+    const li = document.createElement("li");
+    li.className = found ? "check-done" : "check-open";
+    li.innerHTML = `<span class="check-mark" aria-hidden="true">${found ? "&#10003;" : "&#9675;"}</span><span>${labelOf(id)}</span><span class="check-kind">${kind}</span>`;
+    li.setAttribute("aria-label", `${labelOf(id)}, ${kind}, ${found ? "found" : "not yet found"}`);
+    return li;
+  };
+  for (const id of clueIds) list.append(row(id, state.discoveredSecrets.includes(id), "clue"));
+  for (const id of bonusIds) list.append(row(id, foundBonusHere.includes(id), "object"));
+  if (!clueIds.length && !bonusIds.length) {
+    list.innerHTML = `<li class="check-open">No discoveries in this room.</li>`;
+  }
+  checklist.append(list);
+
+  rightCol.append(inv, journal, checklist);
   lower.append(leftCol, rightCol);
   root.append(lower);
   updateHud();
@@ -890,6 +1735,7 @@ document.querySelector("#btn-hint").addEventListener("click", () => {
   arcade.hints -= 1;
   arcade.hintTargetId = target.id;
   arcade.hintUntil = Date.now() + 5500;
+  setTimeout(() => updateHud(), 5600);
   playTone(740, 0.18, "sine", 1.35);
   setStatus(`Magnifier lock: Look inside the pulsing golden ring for "${target.label}"!`);
   render();
@@ -910,6 +1756,11 @@ function startFreshRun(statusMessage) {
   arcade.roomCleared = {};
   arcade.timeExpired = false;
   arcade.hintTargetId = null;
+  arcade.routeKey = null;
+  arcade.routeLive = null;
+  arcade.newlyRevealed = new Set();
+  arcade.selectedRelic = null;
+  arcade.relicSignature = null;
   render();
   setStatus(statusMessage);
 }
@@ -962,24 +1813,51 @@ document.querySelector("#sfx-toggle").addEventListener("click", (e) => {
   e.target.textContent = sfxEnabled ? "SFX: ON" : "SFX: OFF";
 });
 
+const SAVE_MESSAGES = {
+  verified: "Investigation saved and verified in this browser.",
+  storage_denied: "Save failed: browser storage is blocked here. Your progress continues, but it is not saved.",
+  quota_exceeded: "Save failed: browser storage is full. Your progress continues, but it is not saved.",
+  verify_failed: "Save failed: the browser did not keep the record. The previous save, if any, was kept.",
+  interrupted: "Save interrupted before it was verified. The previous save, if any, was kept.",
+  rollback_unverified: "Save failed and the previous save could not be re-verified. Storage may hold an unverified record; use Save again.",
+};
+const LOAD_MESSAGES = {
+  missing: "No saved investigation found in this browser.",
+  storage_denied: "Load failed: browser storage is blocked here. Your current investigation is unchanged.",
+  malformed_json: "Saved record is damaged (not valid data) and was not loaded. Your current investigation is unchanged.",
+  unsupported_version: "Saved record uses an unsupported save version and was not loaded. Your current investigation is unchanged.",
+  invalid_schema: "Saved record failed validation and was not loaded. Your current investigation is unchanged.",
+  restore_failed: "Saved record could not be restored and was not loaded. Your current investigation is unchanged.",
+  loaded: "Saved investigation restored.",
+  recovered_from_backup: "The saved record was damaged. The previous verified save was restored from the backup slot. The damaged record stays in place until your next save.",
+};
+
+// Save writes through a verified staging path; load classifies the failure and keeps the live investigation on any error.
 document.querySelector("#save").addEventListener("click", () => {
-  localStorage.setItem(saveKey, serializeSave(state));
-  setStatus("Investigation progress saved.");
+  const result = writeSaveVerified(localStorage, saveKey, serializeSave(state), graph);
+  const key = result.outcome === "verify_failed" && result.previousRestored === false ? "rollback_unverified" : result.outcome;
+  setStatus(SAVE_MESSAGES[key] ?? SAVE_MESSAGES.verify_failed);
 });
 
 document.querySelector("#load").addEventListener("click", () => {
-  const serialized = localStorage.getItem(saveKey);
-  if (!serialized) return setStatus("No saved investigation found.");
+  const result = readSaveWithBackup(localStorage, saveKey, graph);
+  if (result.outcome !== LOAD_OUTCOMES.LOADED) {
+    setStatus(LOAD_MESSAGES[result.outcome] ?? LOAD_MESSAGES.restore_failed);
+    return;
+  }
+  const previous = { state, newGamePlus: arcade.newGamePlus, seed: arcade.seed, timeLeft: arcade.timeLeft, timeExpired: arcade.timeExpired };
   try {
-    state = parseSave(serialized, graph);
+    state = result.state;
     arcade.newGamePlus = Boolean(state.newGamePlus);
     if (state.seed) arcade.seed = state.seed;
     arcade.timeLeft = activeStageSeconds();
     arcade.timeExpired = false;
     render();
-    setStatus("Saved investigation restored.");
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error));
+    setStatus(result.source === "backup" ? LOAD_MESSAGES.recovered_from_backup : LOAD_MESSAGES.loaded);
+  } catch {
+    Object.assign(arcade, { newGamePlus: previous.newGamePlus, seed: previous.seed, timeLeft: previous.timeLeft, timeExpired: previous.timeExpired });
+    state = previous.state;
+    setStatus(LOAD_MESSAGES.restore_failed);
   }
 });
 
@@ -1012,3 +1890,31 @@ setInterval(() => {
 }, 1000);
 
 render();
+
+function tickDiorama(ts) {
+  dioramaFrame = null;
+  renderDiorama(ts * 0.001);
+  if (!dioramaMotionPreference?.matches) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
+}
+
+function syncDioramaMotion() {
+  if (!diorama3d || typeof requestAnimationFrame !== "function") return;
+  if (dioramaMotionPreference?.matches) {
+    if (dioramaFrame !== null) cancelAnimationFrame(dioramaFrame);
+    dioramaFrame = null;
+    renderDiorama(0);
+  } else if (dioramaFrame === null) {
+    dioramaFrame = requestAnimationFrame(tickDiorama);
+  }
+}
+
+if (dioramaMotionPreference?.addEventListener) {
+  dioramaMotionPreference.addEventListener("change", syncDioramaMotion);
+} else {
+  dioramaMotionPreference?.addListener?.(syncDioramaMotion);
+}
+syncDioramaMotion();
+
+renderMetaNotice();

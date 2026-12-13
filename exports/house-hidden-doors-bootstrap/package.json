@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "node scripts/run-browser-qualification.cjs",
+    "export:glb": "node scripts/export-foyer-glb.mjs assets/models/foyer_environment.glb"
   }
 }
