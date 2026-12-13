@@ -9,7 +9,7 @@ import {
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
 import { createRoomDiorama3D, describeGlbAssetState } from "./roomDiorama3d.mjs";
-import { createFoyerEnvironment, foyerViewBoxAnchors } from "./foyerEnvironment3d.mjs";
+import { createFoyerEnvironment, foyerViewBoxAnchors, foyerDiscoveryVariant } from "./foyerEnvironment3d.mjs";
 
 const diorama3d =
   typeof document !== "undefined"
@@ -463,10 +463,11 @@ function getRoomObjects(room) {
   const baseCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
   let sceneCfg = baseCfg;
   let pool = null;
-  if (foyerScene3DActive()) {
+  const physicalLayout = foyerScene3DActive();
+  if (physicalLayout) {
     // Foyer hotspots sit on projected 3D anchors (see foyerEnvironment3d.mjs).
-    // NG+ permutes within the projected pool, so placements stay on visible surfaces.
-    const anchors = foyerViewBoxAnchors();
+    // NG+ selects an authored physical layout; illustrated fallback retains its separate permutation.
+    const anchors = foyerViewBoxAnchors(foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus));
     sceneCfg = {
       ...baseCfg,
       storyPositions: Object.fromEntries(
@@ -482,7 +483,7 @@ function getRoomObjects(room) {
     sceneCfg.storyPositions,
     sceneCfg.bonusItems || [],
     state.seed ?? arcade.seed,
-    Boolean(state.newGamePlus),
+    Boolean(state.newGamePlus) && !physicalLayout,
     pool,
   );
   const storyObjs = room.hotspots.map((h) => {
@@ -754,9 +755,11 @@ function renderSceneStage(room) {
   // The SVG keeps the hotspots; the painted backdrop is dropped only in that case.
   const env = state.currentRoom === "foyer" ? getFoyerEnvironment() : null;
   const use3DFoyer = !!env && env.isReady();
-  const physicalFoyer = use3DFoyer && !state.newGamePlus;
+  const physicalFoyer = use3DFoyer;
+  const variant = foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus);
   if (use3DFoyer) {
     env.setPhysicalObjects(physicalFoyer);
+    env.setDiscoveryVariant(variant);
     foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
     viewport.append(foyerCanvas);
     env.setLantern(arcade.lanternOn);
@@ -765,10 +768,11 @@ function renderSceneStage(room) {
   viewport.dataset.envRenderer = use3DFoyer ? "webgl-foyer" : "svg-backdrop";
   viewport.dataset.envStatus = state.currentRoom === "foyer" ? foyerEnvStatus : "not-applicable";
   viewport.dataset.discoveryRenderer = physicalFoyer ? "physical-mesh" : "illustrated";
+  if (physicalFoyer) viewport.dataset.discoveryVariant = String(variant);
   envTag.textContent = state.currentRoom !== "foyer"
     ? ""
     : use3DFoyer
-      ? `Environment: 3D foyer (WebGL) · ${physicalFoyer ? "Physical discoveries" : "Illustrated discoveries (NG+)"}`
+      ? `Environment: 3D foyer (WebGL) · ${state.newGamePlus ? "Physical discoveries (NG+)" : "Physical discoveries"}`
       : `Environment: 2D painted backdrop${foyerEnvStatus === "unavailable" ? " (WebGL unavailable)" : ` (${foyerEnvStatus})`}`;
   const showHint = arcade.hintTargetId && Date.now() < arcade.hintUntil;
   const hintObj = showHint ? objs.find((o) => o.id === arcade.hintTargetId && !o.found) : null;

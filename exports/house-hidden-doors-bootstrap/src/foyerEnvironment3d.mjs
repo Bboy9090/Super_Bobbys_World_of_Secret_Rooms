@@ -11,6 +11,8 @@
 // each glyph sits on the visible object it names. Picking is still the SVG
 // element's own pointer/keyboard handling. No raycasting is implemented.
 
+import { hashString, normalizeSeed } from './cluePermutation.mjs';
+
 export const FOYER_CAMERA = Object.freeze({
   eye: [0, 0.92, 4.0],
   target: [0, 0.92, -5.0],
@@ -140,17 +142,39 @@ export function projectFoyerPoint(p, aspect = 2) {
 }
 
 /** Returns { hotspotId: {x,y} } and the full pool as {x,y} list, all in viewBox units. */
-export function foyerViewBoxAnchors() {
+// Seven authored NG+ variants. Fixed clues stay on their actual supports.
+export function foyerDiscoveryVariant(seed, enabled) {
+  if (!enabled) return 0;
+  return hashString('foyer:' + normalizeSeed(seed)) % 7 + 1;
+}
+function discoveryOffset(id, variant) {
+  if (!Number.isInteger(variant) || variant < 0 || variant > 7) throw new RangeError('Invalid foyer discovery variant');
+  if (id === 'foyer-wax-seal' && (variant & 1)) return [-.95, 0, 0];
+  if (id === 'foyer-velvet-glove' && (variant & 2)) return [0, -.24, 0];
+  if (id === 'foyer-silver-compass' && (variant & 4)) return [0, .4, -.72];
+  return [0, 0, 0];
+}
+export function foyerViewBoxAnchors(variant = 0) {
   const byName = {};
   for (const [name, p] of Object.entries(FOYER_ANCHOR_POOL)) byName[name] = projectFoyerPoint(p);
   const byHotspot = {};
-  for (const [hotspotId, name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) byHotspot[hotspotId] = byName[name];
-  return { byHotspot, pool: Object.values(byName) };
+  for (const [hotspotId, name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) {
+    const offset = discoveryOffset(hotspotId, variant);
+    byHotspot[hotspotId] = projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((v,i)=>v+offset[i]));
+  }
+  const pool = Object.values(byName);
+  for (const [id,name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) {
+    for (const v of [1,2,4]) {
+      const offset = discoveryOffset(id,v);
+      if (offset.some(Boolean)) pool.push(projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((n,i)=>n+offset[i])));
+    }
+  }
+  return { byHotspot, pool };
 }
 
 // ---- geometry -------------------------------------------------------------
 
-export function buildFoyerMesh() {
+export function buildFoyerMesh(variant = 0) {
   const pos = [];
   const nor = [];
   const col = [];
@@ -401,7 +425,7 @@ export function buildFoyerMesh() {
   box(-2.59,-2.31,.985,1.045,-4.59,-4.39,MATERIALS.iron);
 
   // Canonical standard-layout discovery models. Keep separate index ranges so
-  // seeded layouts can honestly retain their illustrated interaction layer.
+  // the renderer can select a surface-compatible authored variant.
   const environmentIndexCount = idx.length;
   const discoveryRanges = {};
   const silver = { c:[.66,.70,.73],e:0,s:.85,sh:56 };
@@ -409,7 +433,13 @@ export function buildFoyerMesh() {
   const dark = { c:[.075,.064,.055],e:0,s:.1,sh:8 };
   const crimson = { c:[.63,.055,.075],e:0,s:.25,sh:24 };
   const lens = { c:[.25,.39,.43],e:.05,s:.95,sh:70 };
-  const model = (id,fn) => { const start=idx.length; fn(); discoveryRanges[id]={start,count:idx.length-start}; };
+  const model = (id,fn) => {
+    const start=idx.length, startPosition=pos.length;
+    fn();
+    const offset=discoveryOffset(id,variant);
+    for(let i=startPosition;i<pos.length;i++) pos[i]+=offset[(i-startPosition)%3];
+    discoveryRanges[id]={start,count:idx.length-start};
+  };
   // Disk/ring in a vertical XY plane, with actual thickness and side faces.
   const round = (x,y,z,outer,inner,depth,m,axis='z') => {
     const point=(r,a,d)=>axis==='x'?[z+d,y+r*Math.sin(a),x+r*Math.cos(a)]:[x+r*Math.cos(a),y+r*Math.sin(a),z+d];
@@ -608,7 +638,8 @@ export function createFoyerEnvironment(canvas, options = {}) {
   }
   if (!gl) return null;
 
-  const mesh = buildFoyerMesh();
+  let mesh = buildFoyerMesh();
+  let variant = 0;
   let program = null;
   let loc = null;
   let buffers = null;
@@ -745,6 +776,16 @@ export function createFoyerEnvironment(canvas, options = {}) {
     isReady: () => ready && !lost && !disposed,
     stats: () => ({ ...mesh.stats, drawCalls: 1, lost }),
     setPhysicalObjects(on) { physicalObjects = Boolean(on); },
+    setDiscoveryVariant(next) {
+      if (next === variant) return;
+      const updated = buildFoyerMesh(next);
+      mesh = updated;
+      variant = next;
+      if (!disposed && !lost && buffers) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
+        gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.STATIC_DRAW);
+      }
+    },
     setLantern(on) {
       lightPower = on ? 1.35 : 1.0;
       if (!lost) draw();
