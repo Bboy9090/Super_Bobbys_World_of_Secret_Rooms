@@ -10,6 +10,99 @@ import {
 } from "./cluePermutation.mjs";
 import { createRoomDiorama3D, describeGlbAssetState } from "./roomDiorama3d.mjs";
 import { createFoyerEnvironment, foyerViewBoxAnchors, foyerDiscoveryVariant } from "./foyerEnvironment3d.mjs";
+import { viewGeometry, zoomAt, panBy, MAX_ZOOM } from "./investigationView.mjs";
+
+let investigation = {room:null,expanded:false,zoom:1,cx:.5,cy:.5};
+let disposeInvestigation = null;
+function resetInvestigation() { investigation={room:null,expanded:false,zoom:1,cx:.5,cy:.5}; }
+
+function installInvestigation(stage,viewport,plane,svg,env) {
+  const controls=document.createElement("div");
+  controls.className="investigation-controls";
+  controls.setAttribute("role","group");
+  controls.setAttribute("aria-label","Investigation view controls");
+  const button=(id,label,accessible,fn)=>{
+    const b=document.createElement("button");b.type="button";b.id=id;b.textContent=label;b.setAttribute("aria-label",accessible);
+    b.addEventListener("click",fn);controls.append(b);return b;
+  };
+  let g=null;
+  const readout=document.createElement("span");readout.className="investigation-readout";readout.setAttribute("aria-live","polite");
+  const size=()=>({w:viewport.clientWidth,h:viewport.clientHeight});
+  function apply(next) {
+    const {w,h}=size();if(!w||!h)return;
+    g=next||viewGeometry(w,h,investigation.zoom,investigation.cx,investigation.cy);
+    Object.assign(investigation,{zoom:g.zoom,cx:g.cx,cy:g.cy});
+    Object.assign(plane.style,{width:g.w+"px",height:g.h+"px",left:g.x+"px",top:g.y+"px"});
+    viewport.dataset.zoom=g.zoom.toFixed(3);viewport.dataset.expanded=String(investigation.expanded);
+    viewport.classList.toggle("investigation-pannable",g.w>w+1||g.h>h+1);
+    expand.textContent=investigation.expanded?"Exit expanded":"Expand";
+    expand.setAttribute("aria-expanded",String(investigation.expanded));
+    minus.disabled=g.zoom<=1.001;plus.disabled=g.zoom>=MAX_ZOOM-.001;
+    readout.textContent=Math.round(g.zoom*100)+"% · "+(g.w>w+1||g.h>h+1?"Drag or use arrows":"Full room");
+    for(const b of arrows)b.disabled=!(g.w>w+1||g.h>h+1);
+    env?.render();
+  }
+  function changeZoom(z,px,py){if(!g)return;const {w,h}=size();apply(zoomAt(w,h,g,z,px??w/2,py??h/2));}
+  function move(dx,dy){if(!g)return;const {w,h}=size();apply(panBy(w,h,g,dx,dy));}
+  const expand=button("investigation-expand","Expand","Toggle expanded investigation",()=>{
+    investigation.expanded=!investigation.expanded;
+    viewport.classList.toggle("investigation-expanded",investigation.expanded);
+    const {w,h}=size();
+    investigation.zoom=investigation.expanded?Math.min(MAX_ZOOM,Math.max(1,h*2/w)):1;
+    investigation.cx=.5;investigation.cy=.5;apply();
+    if(investigation.expanded)stage.scrollIntoView({block:"start",behavior:"instant"});
+  });
+  const minus=button("investigation-minus","−","Zoom out",()=>changeZoom(g.zoom/1.35));
+  const plus=button("investigation-plus","+","Zoom in",()=>changeZoom(g.zoom*1.35));
+  button("investigation-fit","Fit","Fit entire room",()=>{investigation.zoom=1;investigation.cx=.5;investigation.cy=.5;apply();});
+  const arrows=[button("investigation-left","←","Pan left",()=>move(size().w*.3,0)),button("investigation-right","→","Pan right",()=>move(-size().w*.3,0)),button("investigation-up","↑","Pan up",()=>move(0,size().h*.3)),button("investigation-down","↓","Pan down",()=>move(0,-size().h*.3))];
+  controls.append(readout);
+  stage.append(controls);
+  viewport.classList.toggle("investigation-expanded",investigation.expanded);
+  const pointers=new Map();let suppressClick=false,gesture=false;
+  viewport.addEventListener("pointerdown",e=>{
+    if(e.button!==0||e.target.closest("button"))return;
+    if(!pointers.size){suppressClick=false;gesture=false;}
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY});
+    if(pointers.size>=2){gesture=true;suppressClick=true;for(const id of pointers.keys())try{viewport.setPointerCapture(id);}catch{}}
+  });
+  viewport.addEventListener("pointermove",e=>{
+    const old=pointers.get(e.pointerId);if(!old||!g)return;
+    const before=[...pointers.values()];const dx=e.clientX-old.x,dy=e.clientY-old.y;
+    pointers.set(e.pointerId,{...old,x:e.clientX,y:e.clientY});
+    const after=[...pointers.values()];
+    if(after.length===2){
+      const dist=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+      const r=viewport.getBoundingClientRect(),d=dist(before);
+      if(d>0)changeZoom(g.zoom*dist(after)/d,(before[0].x+before[1].x)/2-r.left,(before[0].y+before[1].y)/2-r.top);
+      move((after[0].x+after[1].x-before[0].x-before[1].x)/2,(after[0].y+after[1].y-before[0].y-before[1].y)/2);
+    }else if(after.length===1&&(gesture||Math.hypot(e.clientX-old.startX,e.clientY-old.startY)>7)){
+      gesture=true;suppressClick=true;try{viewport.setPointerCapture(e.pointerId);}catch{}
+      move(dx,dy);
+    }
+  });
+  const end=e=>{pointers.delete(e.pointerId);if(!pointers.size)gesture=false;};
+  for(const name of ["pointerup","pointercancel"])viewport.addEventListener(name,end);
+  // Touch begins with implicit capture on the SVG target. Transferring that
+  // capture to the viewport bubbles lostpointercapture from the old target.
+  // Only loss of the viewport's own capture terminates its tracked gesture.
+  viewport.addEventListener("lostpointercapture",e=>{if(e.target===viewport)end(e);});
+  viewport.addEventListener("click",e=>{if(suppressClick&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation();suppressClick=false;}},true);
+  stage.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&investigation.expanded){e.preventDefault();expand.click();expand.focus();}
+  });
+  // Keyboard focus must never leave a hidden object outside the clipped viewport.
+  svg.addEventListener("focusin",e=>{
+    if(!e.target.matches(".hidden-obj")||!g)return;
+    const a=e.target.getBoundingClientRect(),b=viewport.getBoundingClientRect();
+    const x=a.left+a.width/2,y=a.top+a.height/2;
+    if(x<b.left+12||x>b.right-12||y<b.top+12||y>b.bottom-12)move(b.left+b.width/2-x,b.top+b.height/2-y);
+  });
+  const observer=new ResizeObserver(()=>apply());observer.observe(viewport);
+  disposeInvestigation=()=>observer.disconnect();
+  // Initial layout runs after insertion, before user input.
+  requestAnimationFrame(()=>{if(viewport.isConnected)apply();});
+}
 
 const diorama3d =
   typeof document !== "undefined"
@@ -750,6 +843,9 @@ function renderSceneStage(room) {
   const viewport = document.createElement("div");
   viewport.className = `scene-viewport${mod.mirrorMist ? " mirror-mist" : ""}`;
 
+  const plane = document.createElement("div");
+  plane.className = "investigation-plane";
+  viewport.append(plane);
   const pal = sceneCfg.palette;
   // Foyer uses the 3D environment behind the SVG layer when WebGL is available.
   // The SVG keeps the hotspots; the painted backdrop is dropped only in that case.
@@ -761,7 +857,7 @@ function renderSceneStage(room) {
     env.setPhysicalObjects(physicalFoyer);
     env.setDiscoveryVariant(variant);
     foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
-    viewport.append(foyerCanvas);
+    plane.append(foyerCanvas);
     env.setLantern(arcade.lanternOn);
     env.render();
   }
@@ -850,7 +946,7 @@ function renderSceneStage(room) {
     updateHud();
   });
 
-  viewport.append(svg);
+  plane.append(svg);
 
   // Interactive cursor lantern mask
   const lantern = document.createElement("div");
@@ -882,6 +978,7 @@ function renderSceneStage(room) {
   viewport.append(overlay);
 
   stage.append(viewport);
+  installInvestigation(stage,viewport,plane,svg,use3DFoyer?env:null);
 
   // Bottom Target Checklist Tray (June's Journey / Criminal Case style)
   const tray = document.createElement("div");
@@ -994,6 +1091,8 @@ function renderDoors() {
 }
 
 function render() {
+  disposeInvestigation?.();
+  if(investigation.room!==state.currentRoom){resetInvestigation();investigation.room=state.currentRoom;}
   const room = roomContent(state.currentRoom);
   root.replaceChildren();
   root.dataset.room = state.currentRoom;
@@ -1084,6 +1183,7 @@ document.querySelector("#btn-hint").addEventListener("click", () => {
 });
 
 function startFreshRun(statusMessage) {
+  resetInvestigation();
   const mod = currentModifier();
   state = arcade.newGamePlus
     ? createNewGame(graph, { newGamePlus: true, seed: arcade.seed })
