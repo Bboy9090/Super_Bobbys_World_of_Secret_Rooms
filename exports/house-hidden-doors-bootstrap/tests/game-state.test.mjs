@@ -146,3 +146,15 @@ test("save parser rejects malformed workshop dial state", () => {
     /workshop dial state is invalid/,
   );
 });
+
+
+test("new saves use a current timestamp without changing the v1 schema", () => {
+  const graph = createHouseGraph();
+  const state = createNewGame(graph);
+  const before = Date.now();
+  const payload = JSON.parse(serializeSave(state));
+  const after = Date.now();
+  assert.equal(payload.schemaVersion, 1);
+  assert.ok(Date.parse(payload.savedAt) >= before && Date.parse(payload.savedAt) <= after);
+  assert.deepEqual(parseSave(JSON.stringify(payload), graph), state);
+});

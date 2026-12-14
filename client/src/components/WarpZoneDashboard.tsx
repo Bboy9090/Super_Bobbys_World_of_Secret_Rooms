@@ -2,7 +2,7 @@
  * Warp Zone Dashboard - Main dashboard with SSE connection
  */
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { connectEventStream } from '../services/apiService'
 import Terminal, { type LogEntry } from './Terminal'
 import DeviceList from './DeviceList'
@@ -21,6 +21,8 @@ export default function WarpZoneDashboard() {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [coins, setCoins] = useState(0)
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
+  // Latest handler, read by the one-time SSE subscription so it never runs a stale closure.
+  const handleAppEventRef = useRef<(event: AppEvent) => void>(() => {})
 
   useEffect(() => {
     let eventSource: EventSource | null = null
@@ -47,7 +49,7 @@ export default function WarpZoneDashboard() {
       eventSource.addEventListener('app_event', (event: MessageEvent) => {
         try {
           const appEvent: AppEvent = JSON.parse(event.data)
-          handleAppEvent(appEvent)
+          handleAppEventRef.current(appEvent)
         } catch (error) {
           addLog('error', 'Failed to parse event: ' + error)
         }
@@ -93,6 +95,8 @@ export default function WarpZoneDashboard() {
     const timestamp = new Date().toLocaleTimeString()
     setLogs(prevLogs => [...prevLogs, { timestamp, level, message }])
   }
+
+  handleAppEventRef.current = handleAppEvent
 
   return (
     <div className="space-y-6">

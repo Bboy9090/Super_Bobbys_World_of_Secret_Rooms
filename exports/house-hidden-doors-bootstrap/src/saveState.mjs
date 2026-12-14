@@ -5,7 +5,7 @@ export const SAVE_SCHEMA_VERSION = 1;
 export function serializeSave(state) {
   return JSON.stringify({
     schemaVersion: SAVE_SCHEMA_VERSION,
-    savedAt: new Date(0).toISOString(),
+    savedAt: new Date().toISOString(),
     state,
   });
 }
