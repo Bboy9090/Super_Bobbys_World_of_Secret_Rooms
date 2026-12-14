@@ -9,7 +9,8 @@ import {
   permuteRoomLayout,
 } from "./cluePermutation.mjs";
 import { createRoomDiorama3D, describeGlbAssetState, RELIC_GLB_ASSETS } from "./roomDiorama3d.mjs";
-import { createFoyerEnvironment, foyerViewBoxAnchors, foyerDiscoveryVariant } from "./foyerEnvironment3d.mjs";
+import { createFoyerEnvironment, foyerViewBoxAnchors, foyerDiscoveryVariant, foyerHotspotWorldAnchor, projectFoyerPoint } from "./foyerEnvironment3d.mjs";
+import { LANDSCAPE_ASPECT, PAN_LIMIT, PAN_STEP, PORTRAIT_OPENING_PAN, PORTRAIT_STAGE_ASPECT, clampPan, investigationView, isPortraitAspect, viewBoxHeight } from "./investigationCamera.mjs";
 import { viewGeometry, zoomAt, panBy, MAX_ZOOM } from "./investigationView.mjs";
 
 let investigation = {room:null,expanded:false,zoom:1,cx:.5,cy:.5};
@@ -30,7 +31,7 @@ function installInvestigation(stage,viewport,plane,svg,env) {
   const size=()=>({w:viewport.clientWidth,h:viewport.clientHeight});
   function apply(next) {
     const {w,h}=size();if(!w||!h)return;
-    g=next||viewGeometry(w,h,investigation.zoom,investigation.cx,investigation.cy);
+    g=next||viewGeometry(w,h,investigation.zoom,investigation.cx,investigation.cy,Number(viewport.dataset.stageAspect)||2);
     Object.assign(investigation,{zoom:g.zoom,cx:g.cx,cy:g.cy});
     Object.assign(plane.style,{width:g.w+"px",height:g.h+"px",left:g.x+"px",top:g.y+"px"});
     viewport.dataset.zoom=g.zoom.toFixed(3);viewport.dataset.expanded=String(investigation.expanded);
@@ -92,11 +93,23 @@ function installInvestigation(stage,viewport,plane,svg,env) {
     if(e.key==="Escape"&&investigation.expanded){e.preventDefault();expand.click();expand.focus();}
   });
   // Keyboard focus must never leave a hidden object outside the clipped viewport.
+  // A pointer or touch focus must not move the camera: a re-render would swap the node out from under the click.
+  let lastPointerAt=-Infinity;
+  viewport.addEventListener("pointerdown",()=>{lastPointerAt=performance.now();},true);
   svg.addEventListener("focusin",e=>{
-    if(!e.target.matches(".hidden-obj")||!g)return;
+    if(!e.target.matches(".hidden-obj"))return;
+    // A camera reveal re-renders the scene; the refocus it schedules lands on this installation's replacement, which centres it.
+    const pointerFocus=performance.now()-lastPointerAt<600;
+    if(!pointerFocus&&revealHotspotByCamera(e.target.dataset.hotspot))return;
+    if(!g)return;
     const a=e.target.getBoundingClientRect(),b=viewport.getBoundingClientRect();
     const x=a.left+a.width/2,y=a.top+a.height/2;
     if(x<b.left+12||x>b.right-12||y<b.top+12||y>b.bottom-12)move(b.left+b.width/2-x,b.top+b.height/2-y);
+    // Browser focus scrolling can push the whole stage off screen; bring the stage back so the focused target is tappable.
+    if(isPortraitAspect(Number(viewport.dataset.stageAspect)||2)){
+      const stageNow=viewport.getBoundingClientRect();
+      if(stageNow.top<0||stageNow.bottom>innerHeight)viewport.scrollIntoView({block:"nearest",inline:"nearest"});
+    }
   });
   const observer=new ResizeObserver(()=>apply());observer.observe(viewport);
   disposeInvestigation=()=>observer.disconnect();
@@ -589,6 +602,82 @@ function foyerScene3DActive() {
   return !!env && env.isReady();
 }
 
+// ---- Investigation camera (foyer 3D only) ---------------------------------------------------
+// Landscape keeps the 2:1 stage and the authored camera. A portrait screen gets a 3:4 stage with the
+// portrait camera, which pans sideways (no stretch, no rotation). The 2D fallback never changes shape:
+// it is a painted illustration, and reshaping it would distort it.
+let sceneCamera = { room: null, pan: 0, seeded: false };
+let lastRenderedStageAspect = null;
+function foyerStageIsPortrait() {
+  return foyerScene3DActive() && globalThis.innerHeight > globalThis.innerWidth;
+}
+function currentStageAspect() {
+  return foyerStageIsPortrait() ? PORTRAIT_STAGE_ASPECT : LANDSCAPE_ASPECT;
+}
+// A room is seeded with the portrait opening pan the first time it is shown on a portrait stage, so an early
+// landscape or not-yet-loaded call cannot latch the room at pan 0.
+function ensureSceneCamera() {
+  if (sceneCamera.room !== state.currentRoom) sceneCamera = { room: state.currentRoom, pan: 0, seeded: false };
+  if (!sceneCamera.seeded && foyerStageIsPortrait()) {
+    sceneCamera = { ...sceneCamera, pan: PORTRAIT_OPENING_PAN, seeded: true };
+  }
+  return sceneCamera;
+}
+function currentFoyerView() {
+  return investigationView(currentStageAspect(), ensureSceneCamera().pan);
+}
+function attachCameraPan(stage, view) {
+  const id = "scene-camera-pan";
+  const wrap = document.createElement("div");
+  wrap.className = "scene-camera-pan";
+  wrap.innerHTML = `
+    <label for="${id}">Foyer camera</label>
+    <input id="${id}" type="range" min="${-PAN_LIMIT}" max="${PAN_LIMIT}" step="${PAN_STEP}" value="${view.pan}" aria-describedby="${id}-note" />
+    <span id="${id}-note" class="scene-camera-note">Slide to bring the far side of the foyer into view. Every hidden object can be reached this way.</span>
+  `;
+  const input = wrap.querySelector("input");
+  let frame = 0;
+  input.addEventListener("input", () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      sceneCamera = { ...ensureSceneCamera(), pan: clampPan(PORTRAIT_STAGE_ASPECT, Number(input.value)), seeded: true };
+      render();
+      document.getElementById(id)?.focus();
+    });
+  });
+  stage.append(wrap);
+}
+// Keyboard reveal on the portrait stage: when the focused hotspot is outside the camera frame, pan the camera
+// to the nearest pan that frames it, then re-focus the same hotspot. Returns true when it re-rendered.
+function revealHotspotByCamera(hotspotId) {
+  if (!foyerStageIsPortrait()) return false;
+  const world = foyerHotspotWorldAnchor(hotspotId, foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus));
+  if (!world) return false;
+  const inFrameAt = (pan) => {
+    const q = projectFoyerPoint(world, PORTRAIT_STAGE_ASPECT, pan);
+    return q.x >= 100 && q.x <= 900 && q.y >= 100 && q.y <= 1000 / PORTRAIT_STAGE_ASPECT - 100;
+  };
+  const cur = ensureSceneCamera().pan;
+  if (inFrameAt(cur)) return false;
+  let best = null;
+  const steps = Math.round((2 * PAN_LIMIT) / PAN_STEP);
+  for (let d = 1; d <= steps && best === null; d += 1) {
+    for (const sign of [1, -1]) {
+      const pan = clampPan(PORTRAIT_STAGE_ASPECT, cur + sign * d * PAN_STEP);
+      if (inFrameAt(pan)) { best = pan; break; }
+    }
+  }
+  if (best === null) return false;
+  sceneCamera = { ...ensureSceneCamera(), pan: best, seeded: true };
+  render();
+  requestAnimationFrame(() => document.querySelector(`g.hidden-obj[data-hotspot="${hotspotId}"]`)?.focus());
+  return true;
+}
+globalThis.addEventListener?.("resize", () => {
+  if (lastRenderedStageAspect !== null && lastRenderedStageAspect !== currentStageAspect()) render();
+});
+
 function getRoomObjects(room) {
   const baseCfg = ROOM_SCENES[state.currentRoom] || ROOM_SCENES.foyer;
   let sceneCfg = baseCfg;
@@ -597,7 +686,8 @@ function getRoomObjects(room) {
   if (physicalLayout) {
     // Foyer hotspots sit on projected 3D anchors (see foyerEnvironment3d.mjs).
     // NG+ selects an authored physical layout; illustrated fallback retains its separate permutation.
-    const anchors = foyerViewBoxAnchors(foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus));
+    const view = currentFoyerView();
+    const anchors = foyerViewBoxAnchors(foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus), view.aspect, view.pan);
     sceneCfg = {
       ...baseCfg,
       storyPositions: Object.fromEntries(
@@ -892,7 +982,12 @@ function renderSceneStage(room) {
   const use3DFoyer = !!env && env.isReady();
   const physicalFoyer = use3DFoyer;
   const variant = foyerDiscoveryVariant(state.seed ?? arcade.seed, state.newGamePlus);
+  const view = currentFoyerView();
+  lastRenderedStageAspect = use3DFoyer ? view.aspect : null;
+  viewport.dataset.stageAspect = String(use3DFoyer ? view.aspect : LANDSCAPE_ASPECT);
+  viewport.dataset.cameraPan = String(view.pan);
   if (use3DFoyer) {
+    env.setPan(view.pan);
     env.setPhysicalObjects(physicalFoyer);
     env.setDiscoveryVariant(variant);
     foyerCanvas.classList.toggle("mirror-mist", Boolean(mod.mirrorMist));
@@ -914,7 +1009,7 @@ function renderSceneStage(room) {
 
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", "0 0 1000 500");
+  svg.setAttribute("viewBox", `0 0 1000 ${viewBoxHeight(use3DFoyer ? view.aspect : LANDSCAPE_ASPECT)}`);
   svg.setAttribute("class", `scene-svg${mod.mirrorMist ? " mirror-mist" : ""}`);
   svg.setAttribute("aria-label", `${room.title} seek and find scene`);
   svg.innerHTML = `
@@ -1017,6 +1112,7 @@ function renderSceneStage(room) {
   viewport.append(overlay);
 
   stage.append(viewport);
+  if (use3DFoyer && isPortraitAspect(view.aspect)) attachCameraPan(stage, view);
   installInvestigation(stage,viewport,plane,svg,use3DFoyer?env:null);
 
   // Bottom Target Checklist Tray (June's Journey / Criminal Case style)

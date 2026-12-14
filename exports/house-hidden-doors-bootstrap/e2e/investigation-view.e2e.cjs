@@ -8,7 +8,7 @@ const delay=p=>p.waitForTimeout(120);
 const geometry=p=>p.evaluate(()=>{
  const v=document.querySelector('.scene-viewport'),plane=v.querySelector('.investigation-plane'),svg=v.querySelector('.scene-svg'),c=v.querySelector('canvas');
  const r=v.getBoundingClientRect(),b=plane.getBoundingClientRect(),s=svg.getBoundingClientRect(),a=c?.getBoundingClientRect();
- return {w:r.width,h:r.height,x:r.x,y:r.y,pw:b.width,ph:b.height,px:b.left-r.left,py:b.top-r.top,zoom:Number(v.dataset.zoom),expanded:v.dataset.expanded,aligned:!a||Math.abs(a.left-s.left)<1&&Math.abs(a.top-s.top)<1&&Math.abs(a.width-s.width)<1&&Math.abs(a.height-s.height)<1,ratio:b.width/b.height,scroll:document.documentElement.scrollWidth,screen:innerWidth};
+ return {w:r.width,h:r.height,x:r.x,y:r.y,pw:b.width,ph:b.height,px:b.left-r.left,py:b.top-r.top,zoom:Number(v.dataset.zoom),expanded:v.dataset.expanded,aligned:!a||Math.abs(a.left-s.left)<1&&Math.abs(a.top-s.top)<1&&Math.abs(a.width-s.width)<1&&Math.abs(a.height-s.height)<1,ratio:b.width/b.height,stage:Number(v.dataset.stageAspect)||2,scroll:document.documentElement.scrollWidth,screen:innerWidth};
 });
 const found=p=>p.locator('.hidden-obj.found-obj').count();
 const score=p=>p.locator('#hud-score').textContent();
@@ -19,10 +19,11 @@ const score=p=>p.locator('#hud-score').textContent();
   const ctx=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,deviceScaleFactor:1});
   const p=await ctx.newPage();p.on('pageerror',e=>errors.push(String(e)));
   await p.goto(URL);await p.locator('#mode-toggle').tap();await delay(p);
-  const base=await geometry(p);check('default full-room fit unchanged',Math.abs(base.ph-base.w/2)<1&&base.zoom===1&&base.aligned,JSON.stringify(base));
+  const base=await geometry(p);check('default full-room fit unchanged',Math.abs(base.ph-base.h)<1&&Math.abs(base.pw-base.w)<1&&base.zoom===1&&base.aligned,JSON.stringify(base));
   await p.locator('#investigation-expand').tap();await delay(p);
-  let g=await geometry(p);check('expanded portrait has at least twice baseline scene height',g.h>=base.h*2&&g.zoom>2&&g.expanded==='true',JSON.stringify(g));
-  check('expanded canvas and hit layer use one 2:1 projection',g.aligned&&Math.abs(g.ratio-2)<.005&&g.scroll<=g.screen+1);
+  // The portrait baseline is the 3:4 foyer stage (taller than the old 2:1 one), so expanded is compared with it: taller, and still on screen.
+  let g=await geometry(p);check('expanded portrait is taller than the 3:4 baseline and fits the screen',g.h>base.h&&g.h<=844&&g.zoom>2&&g.expanded==='true',JSON.stringify(g));
+  check('expanded canvas and hit layer use one stage projection (stage aspect)',g.aligned&&Math.abs(g.ratio-g.stage)<.005&&g.scroll<=g.screen+1);
   await p.locator('.scene-viewport').screenshot({path:path.join(OUT,'portrait-expanded.png')});
   const before=await score(p),n=await found(p),statusBefore=await p.locator("#status").textContent();
   // Real multi-touch injection via CDP. Pinch around a visible central location.
@@ -57,7 +58,7 @@ const score=p=>p.locator('#hud-score').textContent();
   check('expanded zoom survives gameplay rerenders',(await geometry(p)).zoom>2);
   await p.locator('.scene-viewport').screenshot({path:path.join(OUT,'portrait-found.png')});
   await p.locator('#investigation-fit').tap();await delay(p);
-  const fit=await geometry(p);check('fit shows full undistorted room',fit.zoom===1&&fit.aligned&&Math.abs(fit.ratio-2)<.005);
+  const fit=await geometry(p);check('fit shows full undistorted room',fit.zoom===1&&fit.aligned&&Math.abs(fit.ratio-fit.stage)<.005);
   await p.locator('#investigation-expand').focus();await p.keyboard.press('Escape');await delay(p);
   check('Escape exits expanded mode',(await geometry(p)).expanded==='false');
   await p.selectOption('#challenge-select','mirror_mist');await p.locator('#ngplus-toggle').tap();await p.locator('#investigation-expand').tap();await delay(p);
