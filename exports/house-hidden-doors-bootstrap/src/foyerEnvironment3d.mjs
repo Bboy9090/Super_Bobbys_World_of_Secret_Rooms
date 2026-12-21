@@ -1,3 +1,4 @@
+import { PAN_LIMIT, investigationView, projectToViewBox, viewProjection } from "./investigationCamera.mjs";
 // Procedural 3D foyer environment (WebGL 1, zero dependencies, offline).
 //
 // Wave 24 upgrade: detailed architectural forms (turned balusters, fluted
@@ -119,26 +120,18 @@ function multiply(a, b) {
   return out;
 }
 
-function fixedViewProjection(aspect) {
-  return multiply(
-    perspective(FOYER_CAMERA.fovY, aspect, FOYER_CAMERA.near, FOYER_CAMERA.far),
-    lookAt(FOYER_CAMERA.eye, FOYER_CAMERA.target, [0, 1, 0]),
-  );
+// The one investigation view for a stage of this aspect and pan. Landscape (2:1, pan 0) is FOYER_CAMERA exactly.
+function fixedViewProjection(aspect, pan = 0) {
+  return viewProjection(investigationView(aspect, pan));
 }
 
 /**
- * Projects a world point into the 1000x500 SVG viewBox used by the scene layer.
+ * Projects a world point into the SVG viewBox of a stage of this aspect (1000 wide, 1000/aspect high).
+ * Landscape (aspect 2, pan 0) gives the 1000x500 viewBox used before the portrait camera existed.
  * Pure math (no GL), so layout code can call it before a context exists.
  */
-export function projectFoyerPoint(p, aspect = 2) {
-  const m = fixedViewProjection(aspect);
-  const [x, y, z] = p;
-  const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
-  const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
-  const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-  const ndcX = cx / cw;
-  const ndcY = cy / cw;
-  return { x: ((ndcX + 1) / 2) * 1000, y: ((1 - ndcY) / 2) * 500 };
+export function projectFoyerPoint(p, aspect = 2, pan = 0) {
+  return projectToViewBox(p, investigationView(aspect, pan));
 }
 
 /** Returns { hotspotId: {x,y} } and the full pool as {x,y} list, all in viewBox units. */
@@ -154,19 +147,26 @@ function discoveryOffset(id, variant) {
   if (id === 'foyer-silver-compass' && (variant & 4)) return [0, .4, -.72];
   return [0, 0, 0];
 }
-export function foyerViewBoxAnchors(variant = 0) {
+/** World-space anchor of a hotspot for a discovery variant (the same point foyerViewBoxAnchors projects). */
+export function foyerHotspotWorldAnchor(hotspotId, variant = 0) {
+  const name = FOYER_HOTSPOT_ANCHORS[hotspotId];
+  if (!name) return null;
+  const offset = discoveryOffset(hotspotId, variant);
+  return FOYER_ANCHOR_POOL[name].map((v, i) => v + offset[i]);
+}
+export function foyerViewBoxAnchors(variant = 0, aspect = 2, pan = 0) {
   const byName = {};
-  for (const [name, p] of Object.entries(FOYER_ANCHOR_POOL)) byName[name] = projectFoyerPoint(p);
+  for (const [name, p] of Object.entries(FOYER_ANCHOR_POOL)) byName[name] = projectFoyerPoint(p, aspect, pan);
   const byHotspot = {};
   for (const [hotspotId, name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) {
     const offset = discoveryOffset(hotspotId, variant);
-    byHotspot[hotspotId] = projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((v,i)=>v+offset[i]));
+    byHotspot[hotspotId] = projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((v,i)=>v+offset[i]), aspect, pan);
   }
   const pool = Object.values(byName);
   for (const [id,name] of Object.entries(FOYER_HOTSPOT_ANCHORS)) {
     for (const v of [1,2,4]) {
       const offset = discoveryOffset(id,v);
-      if (offset.some(Boolean)) pool.push(projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((n,i)=>n+offset[i])));
+      if (offset.some(Boolean)) pool.push(projectFoyerPoint(FOYER_ANCHOR_POOL[name].map((n,i)=>n+offset[i]), aspect, pan));
     }
   }
   return { byHotspot, pool };
@@ -706,6 +706,8 @@ export function createFoyerEnvironment(canvas, options = {}) {
     return { w, h };
   };
 
+  // Horizontal camera truck (portrait pan). Zero for landscape. Set by the page through setPan().
+  let cameraPan = 0;
   const draw = () => {
     if (disposed || lost || !ready || !program) return false;
     const { w, h } = resize();
@@ -717,7 +719,8 @@ export function createFoyerEnvironment(canvas, options = {}) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(program);
 
-    const vp = fixedViewProjection(w / h);
+    const view = investigationView(w / h, cameraPan);
+    const vp = viewProjection(view);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
     gl.enableVertexAttribArray(loc.aPos);
     gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -739,7 +742,7 @@ export function createFoyerEnvironment(canvas, options = {}) {
     gl.uniform3fv(loc.uFillPos, FOYER_FILL_LIGHT.position);
     gl.uniform3fv(loc.uFillCol, FOYER_FILL_LIGHT.color);
     gl.uniform1f(loc.uFillPower, FOYER_FILL_LIGHT.power);
-    gl.uniform3fv(loc.uEye, FOYER_CAMERA.eye);
+    gl.uniform3fv(loc.uEye, view.eye);
     gl.uniform2f(loc.uRes, w, h);
     // One indexed draw call for the whole foyer.
     gl.drawElements(gl.TRIANGLES, physicalObjects ? mesh.indices.length : mesh.environmentIndexCount, gl.UNSIGNED_SHORT, 0);
@@ -785,6 +788,12 @@ export function createFoyerEnvironment(canvas, options = {}) {
         gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
         gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.STATIC_DRAW);
       }
+    },
+    setPan(pan) {
+      const next = Math.min(PAN_LIMIT, Math.max(-PAN_LIMIT, Number(pan) || 0));
+      if (next === cameraPan) return;
+      cameraPan = next;
+      if (!disposed && !lost && ready && program) draw();
     },
     setLantern(on) {
       lightPower = on ? 1.35 : 1.0;

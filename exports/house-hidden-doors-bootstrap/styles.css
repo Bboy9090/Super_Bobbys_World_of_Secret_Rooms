@@ -410,3 +410,14 @@ section.panel-box h3 { font-family: Georgia, 'Times New Roman', serif; font-size
 #relic-inspection-controls:not([hidden]) { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
 #relic-inspection-controls button { min-height:44px; }
 #room-diorama-3d.relic-inspection { width:360px; flex:0 1 360px; aspect-ratio:3 / 2; }
+
+/* Portrait (3:4) foyer stage. The width is capped so the whole stage sits above the bottom of an 844px phone
+   screen. 530px is the measured page chrome above the stage at 390x844 (topbar, control bar, status, room head,
+   stage bar, plus margin). Floor: 240px, so on that screen the stage spans y 519 to 839. */
+.scene-viewport[data-stage-aspect="0.75"] { aspect-ratio: 3 / 4; width: min(100%, max(240px, calc((100dvh - 530px) * 0.75))); margin: 0 auto; }
+.scene-viewport[data-stage-aspect="0.75"].investigation-expanded { width: 100%; }
+.scene-camera-pan { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; width: 100%; padding: 6px 2px; color: var(--cyan); font-size: 13px; }
+.scene-camera-pan label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--gold); }
+.scene-camera-pan input[type="range"] { flex: 1 1 160px; min-height: 44px; accent-color: var(--gold); }
+.scene-camera-pan input[type="range"]:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.scene-camera-note { flex: 1 1 100%; color: #A8B3C7; font-size: 12px; line-height: 1.35; }
