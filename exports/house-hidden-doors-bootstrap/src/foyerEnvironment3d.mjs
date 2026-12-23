@@ -120,6 +120,43 @@ function multiply(a, b) {
   return out;
 }
 
+/**
+ * Stylized key-light shadow frustum that encloses every vertex. Pure math (no GL).
+ * The key light sits inside the room, so a perspective frustum from it cannot cover the
+ * geometry. Instead the light's direction from the room centre is used as a directional
+ * light, with an orthographic box fitted to the scene's bounding sphere. Returns a
+ * column-major 4x4 light view-projection, or null for empty geometry or a degenerate light.
+ */
+export function buildKeyShadowFrustum(positions, lightPos) {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return null;
+  const c = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+  const r = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2;
+  const dx = lightPos[0] - c[0], dy = lightPos[1] - c[1], dz = lightPos[2] - c[2];
+  const dl = Math.hypot(dx, dy, dz);
+  if (!(dl > 1e-6) || !(r > 0)) return null;
+  const dir = [dx / dl, dy / dl, dz / dl];
+  // Eye sits 2r out along the light direction, so the whole sphere is in front of the box.
+  const eye = [c[0] + dir[0] * 2 * r, c[1] + dir[1] * 2 * r, c[2] + dir[2] * 2 * r];
+  const view = lookAt(eye, c, Math.abs(dir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0]);
+  const h = r * 1.05;
+  const n = r * 0.5, f = r * 3.5;
+  const proj = new Float32Array([
+    1 / h, 0, 0, 0,
+    0, 1 / h, 0, 0,
+    0, 0, -2 / (f - n), 0,
+    0, 0, -(f + n) / (f - n), 1,
+  ]);
+  return multiply(proj, view);
+}
+
 // The one investigation view for a stage of this aspect and pan. Landscape (2:1, pan 0) is FOYER_CAMERA exactly.
 function fixedViewProjection(aspect, pan = 0) {
   return viewProjection(investigationView(aspect, pan));
@@ -544,6 +581,30 @@ void main() {
 }
 `;
 
+// Shadow pass: depth from the key light, packed into RGBA8 so it works on WebGL1.
+const VERT_SHADOW = `
+attribute vec3 aPos;
+uniform mat4 uLightVP;
+void main() {
+  gl_Position = uLightVP * vec4(aPos, 1.0);
+}
+`;
+
+const FRAG_SHADOW = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+vec4 packDepth(float d) {
+  vec4 e = fract(vec4(1.0, 255.0, 65025.0, 16581375.0) * d);
+  return e - e.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);
+}
+void main() {
+  gl_FragColor = packDepth(gl_FragCoord.z);
+}
+`;
+
 const FRAG = `
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -562,6 +623,30 @@ uniform vec3 uFillCol;
 uniform float uFillPower;
 uniform vec3 uEye;
 uniform vec2 uRes;
+uniform mat4 uLightVP;
+uniform sampler2D uShadowMap;
+uniform float uShadowOn;
+uniform float uShadowTexel;
+float unpackDepth(vec4 c) {
+  return dot(c, vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0));
+}
+// 3x3 percentage-closer filter over the key-light depth map. 1 = lit, 0 = shadowed.
+float shadowFactor() {
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 lc = uLightVP * vec4(vW, 1.0);
+  if (lc.w <= 0.0) return 1.0;
+  vec3 sc = lc.xyz / lc.w * 0.5 + 0.5;
+  if (sc.x <= 0.0 || sc.x >= 1.0 || sc.y <= 0.0 || sc.y >= 1.0 || sc.z >= 1.0) return 1.0;
+  float lit = 0.0;
+  for (int i = -1; i <= 1; i += 1) {
+    for (int j = -1; j <= 1; j += 1) {
+      vec2 uv = sc.xy + vec2(float(i), float(j)) * uShadowTexel;
+      float d = unpackDepth(texture2D(uShadowMap, uv));
+      lit += (sc.z - 0.0015 > d) ? 0.0 : 1.0;
+    }
+  }
+  return lit / 9.0;
+}
 void main() {
   vec3 N = normalize(vN);
   vec3 V = normalize(uEye - vW);
@@ -574,7 +659,7 @@ void main() {
   float ndlK = max(dot(N, Lk), 0.0);
   vec3 Hk = normalize(Lk + V);
   float specK = pow(max(dot(N, Hk), 0.0), shin) * vM.y;
-  vec3 keyTerm = uKeyCol * uKeyPower * attK * (ndlK * 2.4 + specK * 2.0);
+  vec3 keyTerm = uKeyCol * uKeyPower * attK * (ndlK * 2.4 + specK * 2.0) * mix(0.3, 1.0, shadowFactor());
 
   vec3 toFill = uFillPos - vW;
   float df = length(toFill);
@@ -647,6 +732,9 @@ export function createFoyerEnvironment(canvas, options = {}) {
   let disposed = false;
   let lightPower = 1.0;
   let physicalObjects = true;
+  let shadow = null;      // { prog, aPos, uLightVP, fbo, tex, depthRb, size }
+  let shadowVP = null;    // light view-projection, or null when shadows are off
+  let stillSize = null;   // set only while renderStill() is drawing
   const onStatus = (s) => { try { options.onStatus?.(s); } catch { /* hooks must not break rendering */ } };
 
   const init = () => {
@@ -674,6 +762,10 @@ export function createFoyerEnvironment(canvas, options = {}) {
       uFillPower: gl.getUniformLocation(program, 'uFillPower'),
       uEye: gl.getUniformLocation(program, 'uEye'),
       uRes: gl.getUniformLocation(program, 'uRes'),
+      uLightVP: gl.getUniformLocation(program, 'uLightVP'),
+      uShadowMap: gl.getUniformLocation(program, 'uShadowMap'),
+      uShadowOn: gl.getUniformLocation(program, 'uShadowOn'),
+      uShadowTexel: gl.getUniformLocation(program, 'uShadowTexel'),
     };
     const mk = (target, data) => {
       const b = gl.createBuffer();
@@ -688,7 +780,58 @@ export function createFoyerEnvironment(canvas, options = {}) {
       mat: mk(gl.ARRAY_BUFFER, mesh.materials),
       ibo: mk(gl.ELEMENT_ARRAY_BUFFER, mesh.indices),
     };
+    // Shadows are optional: if the shadow target cannot be built, the scene still renders unshadowed.
+    shadow = options.shadows === false ? null : makeShadow();
+    shadowVP = shadow ? buildKeyShadowFrustum(mesh.positions, FOYER_KEY_LIGHT.position) : null;
     return true;
+  };
+
+  const SHADOW_SIZE = 2048;
+  const makeShadow = () => {
+    const vs = compile(gl, gl.VERTEX_SHADER, VERT_SHADOW);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, FRAG_SHADOW);
+    if (!vs || !fs) return null;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl.deleteProgram(prog); return null; }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SHADOW_SIZE, SHADOW_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depthRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, SHADOW_SIZE, SHADOW_SIZE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      gl.deleteRenderbuffer(depthRb);
+      gl.deleteProgram(prog);
+      return null;
+    }
+    return {
+      prog,
+      aPos: gl.getAttribLocation(prog, 'aPos'),
+      uLightVP: gl.getUniformLocation(prog, 'uLightVP'),
+      fbo,
+      tex,
+      depthRb,
+      size: SHADOW_SIZE,
+    };
   };
 
   const ready = init();
@@ -708,9 +851,34 @@ export function createFoyerEnvironment(canvas, options = {}) {
 
   // Horizontal camera truck (portrait pan). Zero for landscape. Set by the page through setPan().
   let cameraPan = 0;
+  const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const draw = () => {
     if (disposed || lost || !ready || !program) return false;
-    const { w, h } = resize();
+    const { w, h } = stillSize ?? resize();
+    const count = physicalObjects ? mesh.indices.length : mesh.environmentIndexCount;
+
+    // Pass 1: depth from the key light into the shadow target.
+    if (shadow && shadowVP) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fbo);
+      gl.viewport(0, 0, shadow.size, shadow.size);
+      gl.clearColor(1, 1, 1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.useProgram(shadow.prog);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
+      gl.enableVertexAttribArray(shadow.aPos);
+      gl.vertexAttribPointer(shadow.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.ibo);
+      gl.uniformMatrix4fv(shadow.uLightVP, false, shadowVP);
+      // Only props cast shadows. The room shell is a receiver: the key light sits inside the
+      // room, so the back wall must not block the light for everything in front of it.
+      const propStart = mesh.environmentIndexCount;
+      const propCount = physicalObjects ? mesh.indices.length - propStart : 0;
+      if (propCount > 0) gl.drawElements(gl.TRIANGLES, propCount, gl.UNSIGNED_SHORT, propStart * 2);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    // Pass 2: the lit foyer, sampling the shadow map on texture unit 1.
     gl.viewport(0, 0, w, h);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -744,9 +912,65 @@ export function createFoyerEnvironment(canvas, options = {}) {
     gl.uniform1f(loc.uFillPower, FOYER_FILL_LIGHT.power);
     gl.uniform3fv(loc.uEye, view.eye);
     gl.uniform2f(loc.uRes, w, h);
+    const shadowOn = Boolean(shadow && shadowVP);
+    gl.uniformMatrix4fv(loc.uLightVP, false, shadowOn ? shadowVP : IDENTITY);
+    gl.uniform1f(loc.uShadowOn, shadowOn ? 1 : 0);
+    if (shadowOn) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
+      gl.uniform1i(loc.uShadowMap, 1);
+      gl.uniform1f(loc.uShadowTexel, 1 / shadow.size);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     // One indexed draw call for the whole foyer.
-    gl.drawElements(gl.TRIANGLES, physicalObjects ? mesh.indices.length : mesh.environmentIndexCount, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
     return true;
+  };
+
+  /**
+   * Renders one still at an exact pixel size (e.g. 7680x4320 for 8K) and returns a PNG data URL.
+   * Refuses sizes beyond this GPU's reported limits, and reports ok only when the output
+   * has non-blank pixels, so a silent failure cannot look like success.
+   */
+  const renderStill = (width, height) => {
+    const W = Math.floor(Number(width)), H = Math.floor(Number(height));
+    if (!(W > 0 && H > 0)) return { ok: false, reason: 'invalid-size' };
+    if (disposed || lost || !ready || !program) return { ok: false, reason: 'not-ready' };
+    const dims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const rb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+    const limits = { maxViewport: [dims[0], dims[1]], maxRenderbuffer: rb };
+    if (W > dims[0] || H > dims[1] || W > rb || H > rb) {
+      return { ok: false, reason: 'exceeds-gpu-limit', limits };
+    }
+    const prev = { w: canvas.width, h: canvas.height };
+    canvas.width = W;
+    canvas.height = H;
+    stillSize = { w: W, h: H };
+    let dataUrl = null;
+    let blank = true;
+    try {
+      draw();
+      // Sample a grid of pixels; a real frame has many distinct values.
+      const px = new Uint8Array(4);
+      const seen = new Set();
+      for (let gy = 1; gy <= 8; gy += 1) {
+        for (let gx = 1; gx <= 8; gx += 1) {
+          gl.readPixels(Math.floor(W * gx / 9), Math.floor(H * gy / 9), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          seen.add(px[0] * 65536 + px[1] * 256 + px[2]);
+        }
+      }
+      blank = seen.size < 4;
+      dataUrl = canvas.toDataURL('image/png');
+    } finally {
+      stillSize = null;
+      canvas.width = prev.w;
+      canvas.height = prev.h;
+      draw();
+    }
+    const glError = gl.getError();
+    if (glError !== gl.NO_ERROR) return { ok: false, reason: 'gl-error', glError, limits };
+    if (blank) return { ok: false, reason: 'blank-output', limits };
+    return { ok: true, width: W, height: H, dataUrl, limits, shadows: Boolean(shadow && shadowVP) };
   };
 
   const onLost = (e) => {
@@ -777,13 +1001,15 @@ export function createFoyerEnvironment(canvas, options = {}) {
 
   return {
     isReady: () => ready && !lost && !disposed,
-    stats: () => ({ ...mesh.stats, drawCalls: 1, lost }),
+    stats: () => ({ ...mesh.stats, drawCalls: shadow && shadowVP ? 2 : 1, lost, shadows: Boolean(shadow && shadowVP) }),
+    renderStill,
     setPhysicalObjects(on) { physicalObjects = Boolean(on); },
     setDiscoveryVariant(next) {
       if (next === variant) return;
       const updated = buildFoyerMesh(next);
       mesh = updated;
       variant = next;
+      if (shadow) shadowVP = buildKeyShadowFrustum(mesh.positions, FOYER_KEY_LIGHT.position);
       if (!disposed && !lost && buffers) {
         gl.bindBuffer(gl.ARRAY_BUFFER, buffers.pos);
         gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.STATIC_DRAW);
@@ -807,6 +1033,13 @@ export function createFoyerEnvironment(canvas, options = {}) {
       canvas.removeEventListener('webglcontextrestored', onRestored);
       if (buffers) for (const b of Object.values(buffers)) gl.deleteBuffer(b);
       if (program) gl.deleteProgram(program);
+      if (shadow) {
+        gl.deleteFramebuffer(shadow.fbo);
+        gl.deleteTexture(shadow.tex);
+        gl.deleteRenderbuffer(shadow.depthRb);
+        gl.deleteProgram(shadow.prog);
+        shadow = null;
+      }
     },
   };
 }
