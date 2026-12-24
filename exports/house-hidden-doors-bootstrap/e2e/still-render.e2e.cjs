@@ -56,10 +56,13 @@ const check = (name, ok, detail = "") => {
   check("shadows are on for the foyer", r.shadows === true);
   check("1920x1080 still renders with shadows", r.hd.ok && r.hd.width === 1920 && r.hd.height === 1080 && r.hd.png === "data:image/png;base64,", JSON.stringify({ ok: r.hd.ok, reason: r.hd.reason }));
   check("3840x2160 (4K) still renders", r.uhd.ok && r.uhd.width === 3840 && r.uhd.height === 2160, JSON.stringify({ ok: r.uhd.ok, reason: r.uhd.reason }));
-  if (r.eight.ok) {
-    check("7680x4320 (8K) still renders", r.eight.width === 7680 && r.eight.height === 4320 && r.eight.bytes > 100000);
+  // The GPU's own limits decide whether 8K is expected. If they allow 8K, a refusal is a failure,
+  // so a silent GPU fault can no longer pass as an explicit refusal.
+  const limitAllows8k = r.eight.limits && r.eight.limits.maxViewport[0] >= 7680 && r.eight.limits.maxViewport[1] >= 4320 && r.eight.limits.maxRenderbuffer >= 7680;
+  if (limitAllows8k) {
+    check("7680x4320 (8K) still renders where the GPU limit allows it", r.eight.ok === true && r.eight.width === 7680 && r.eight.height === 4320 && r.eight.bytes > 100000, `reason=${r.eight.reason}`);
   } else {
-    check("8K refused with an explicit reason on this GPU", ["exceeds-gpu-limit", "blank-output", "gl-error"].includes(r.eight.reason), `reason=${r.eight.reason}`);
+    check("8K refused with exceeds-gpu-limit where the GPU limit is below 8K", r.eight.ok === false && r.eight.reason === "exceeds-gpu-limit", `reason=${r.eight.reason}`);
   }
   check("invalid size is refused (negative)", r.zero.ok === false && r.zero.reason === "invalid-size");
   check("oversize request is refused by GPU limits (negative)", r.huge.ok === false && r.huge.reason === "exceeds-gpu-limit");
