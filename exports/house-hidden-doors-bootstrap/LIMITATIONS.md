@@ -14,3 +14,6 @@ Scope: the portrait (stage aspect 3:4) investigation camera on the procedural/GL
 - **Browser-emulation only:** all checks run in Playwright Chromium with mobile emulation. No real device was tested.
 - **Phone 390×844 portrait-stress TODO remains open.**
 - **Persistence is not carried over.** The save-integrity work from the earlier PR #46 branch is not part of this camera redo.
+
+### Story save verification
+The v1 save key and schema remain compatible. Save success requires exact read-back of the new record; a prior parse-verified save is kept in a separate backup slot. If a damaged primary is loaded from a verified backup, the UI explicitly identifies it as the previous save, retains the damaged original and refuses further writes until repaired. Missing, inaccessible, and unsupported-version primary saves are not replaced with a backup. A detached backup (missing primary) or unsupported backup version is never silently repurposed. This is single-tab browser storage verification, not atomic cross-tab locking, physical durability, or native packaging/relaunch proof.

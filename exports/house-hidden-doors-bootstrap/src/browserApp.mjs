@@ -1,6 +1,6 @@
 import { createHouseGraph, DOOR_STATES } from "./doorGraph.mjs";
 import { ACTIONS, createNewGame, reduceGameAction } from "./gameReducer.mjs";
-import { parseSave, serializeSave } from "./saveState.mjs";
+import { readSaveWithBackup, serializeSave, writeSaveVerified } from "./saveState.mjs";
 import { roomContent } from "./roomContent.mjs";
 import {
   DEFAULT_DIAL_SEQUENCE,
@@ -1397,8 +1397,20 @@ document.querySelector("#sfx-toggle").addEventListener("click", (e) => {
 
 document.querySelector("#save").addEventListener("click", () => {
   try {
-    localStorage.setItem(saveKey, serializeSave(state));
-    setStatus("Investigation progress saved.");
+    const result = writeSaveVerified(localStorage, saveKey, serializeSave(state), graph);
+    if (result.outcome === "verified") return setStatus("Investigation progress saved.");
+    if (result.stage === "detached-backup") {
+      return setStatus("Could not save investigation: the original save is missing but a backup exists. Both were left unchanged; resolve the storage issue first.");
+    }
+    if (result.stage === "backup-version") {
+      return setStatus("Could not save investigation: the backup belongs to an unsupported version. It was left unchanged.");
+    }
+    if (result.outcome === "blocked") {
+      return setStatus("Could not save investigation: the original save is damaged or from another version. It was left unchanged; resolve the storage issue first.");
+    }
+    setStatus(result.previousVerified
+      ? "Could not save investigation. The previous save was verified unchanged or restored; your current progress is still open."
+      : "Could not save investigation. Your current progress is still open; the new save was not verified. Check browser storage and retry.");
   } catch {
     setStatus("Could not save investigation. Your current progress is still open; check browser storage and retry.");
   }
@@ -1406,15 +1418,23 @@ document.querySelector("#save").addEventListener("click", () => {
 
 document.querySelector("#load").addEventListener("click", () => {
   try {
-    const serialized = localStorage.getItem(saveKey);
-    if (!serialized) return setStatus("No saved investigation found.");
-    state = parseSave(serialized, graph);
+    const result = readSaveWithBackup(localStorage, saveKey, graph);
+    if (result.outcome === "missing") return setStatus("No saved investigation found.");
+    if (result.outcome === "unsupported") {
+      return setStatus("Could not load investigation. Save version is unsupported; the original was left unchanged.");
+    }
+    if (result.outcome !== "loaded") {
+      return setStatus("Could not load investigation. The saved data is invalid or browser storage is unavailable.");
+    }
+    state = result.state;
     arcade.newGamePlus = Boolean(state.newGamePlus);
     if (state.seed) arcade.seed = state.seed;
     arcade.timeLeft = activeStageSeconds();
     arcade.timeExpired = false;
     render();
-    setStatus("Saved investigation restored.");
+    setStatus(result.source === "backup"
+      ? "Saved investigation restored from verified backup (previous save). Damaged original left unchanged; saving is blocked until repaired."
+      : "Saved investigation restored.");
   } catch {
     setStatus("Could not load investigation. The saved data is invalid or browser storage is unavailable.");
   }
